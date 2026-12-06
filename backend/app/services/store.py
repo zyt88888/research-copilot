@@ -214,6 +214,34 @@ def _bump_versions_only() -> None:
     bump_graph_version()
 
 
+def batch_delete_papers(ids: list[str]) -> list[dict]:
+    """单事务批量删除，返回逐条结果（含删除的 chunk / ref 数）。"""
+    results: list[dict] = []
+    metas: list[dict] = []
+    with get_conn() as conn:
+        for pid in ids:
+            row = conn.execute("SELECT * FROM papers WHERE id=?", (pid,)).fetchone()
+            if not row:
+                results.append({"id": pid, "ok": False, "error": "论文不存在或已被删除",
+                                "deleted_chunks": 0, "deleted_refs": 0})
+                continue
+            n_chunks = conn.execute(
+                "SELECT COUNT(*) AS n FROM chunks WHERE paper_id=?", (pid,)).fetchone()["n"]
+            n_refs = conn.execute(
+                "SELECT COUNT(*) AS n FROM refs WHERE paper_id=?", (pid,)).fetchone()["n"]
+            conn.execute("DELETE FROM papers WHERE id=?", (pid,))
+            for table in ("chunks", "refs", "translations"):
+                conn.execute(f"DELETE FROM {table} WHERE paper_id=?", (pid,))
+            meta = dict(row)
+            meta["meta"] = loads(meta.get("meta"), {})
+            metas.append(meta)
+            results.append({"id": pid, "ok": True, "deleted_chunks": n_chunks,
+                            "deleted_refs": n_refs})
+    for meta in metas:
+        _cleanup_after_delete(meta)
+    return results
+
+
 def paper_meta(paper_id: str) -> dict | None:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM papers WHERE id=?", (paper_id,)).fetchone()

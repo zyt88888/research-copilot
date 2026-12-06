@@ -520,6 +520,27 @@ def set_feedback(track_id: str, vote: int, user_id: str = "default") -> dict:
     return {"ok": True, "track_id": track_id, "vote": vote}
 
 
+def delete_track(track_id: str) -> bool:
+    """删除一条追踪及其反馈；返回是否确实删到了记录。"""
+    with get_conn() as conn:
+        row = conn.execute("SELECT id FROM arxiv_tracks WHERE id=?", (track_id,)).fetchone()
+        if not row:
+            return False
+        conn.execute("DELETE FROM arxiv_tracks WHERE id=?", (track_id,))
+        conn.execute("DELETE FROM feedback WHERE target_type='track' AND target_id=?",
+                     (track_id,))
+    return True
+
+
+def clear_tracks() -> int:
+    """清空全部追踪与相关反馈，返回删除条数。"""
+    with get_conn() as conn:
+        n = conn.execute("SELECT COUNT(*) AS n FROM arxiv_tracks").fetchone()["n"]
+        conn.execute("DELETE FROM arxiv_tracks")
+        conn.execute("DELETE FROM feedback WHERE target_type='track'")
+    return int(n)
+
+
 def add_to_library(track_id: str) -> dict:
     rows = query("SELECT * FROM arxiv_tracks WHERE id=?", (track_id,))
     if not rows:

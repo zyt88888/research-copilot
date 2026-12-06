@@ -49,6 +49,19 @@ def feedback(body: FeedbackBody):
                                  or "default")
 
 
+@router.delete("")
+def clear():
+    """清空全部 arXiv 追踪记录（含点赞/踩反馈）。"""
+    return {"ok": True, "deleted": tracking.clear_tracks()}
+
+
+@router.delete("/{track_id}")
+def delete(track_id: str):
+    if not tracking.delete_track(track_id):
+        raise HTTPException(status_code=404, detail="追踪记录不存在或已删除")
+    return {"ok": True, "track_id": track_id}
+
+
 @router.post("/{track_id}/add")
 def add(track_id: str):
     """把追踪到的 arXiv 论文下载并入库。"""

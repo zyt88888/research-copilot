@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
-from ..db import execute, loads, query
+from ..db import execute, get_conn, loads, query
 from ..services import agent, copilot, figures, graph, rag, survey, translate
 from ..services.rag import answer as rag_answer
 
@@ -198,9 +198,21 @@ def get_run(run_id: str):
     }
 
 
+@router.delete("/api/agent/runs")
+def clear_runs():
+    """清空全部 Agent 执行历史。"""
+    with get_conn() as conn:
+        n = conn.execute("SELECT COUNT(*) AS n FROM runs").fetchone()["n"]
+        conn.execute("DELETE FROM runs")
+    return {"ok": True, "deleted": int(n)}
+
+
 @router.delete("/api/agent/runs/{run_id}")
 def delete_run(run_id: str):
-    execute("DELETE FROM runs WHERE id=?", (run_id,))
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM runs WHERE id=?", (run_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="执行记录不存在或已删除")
     return {"ok": True}
 
 

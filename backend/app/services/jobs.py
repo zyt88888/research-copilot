@@ -1,82 +1,253 @@
-"""上传解析任务表（内存 + 后台线程 + 逐页进度）。
+"""后台任务持久化：任务状态存在 SQLite 的 jobs 表里。
 
-为什么需要：旧实现把 parse_pdf（扫描件要逐页 PaddleOCR）直接写在
-`async def upload` 里，会让整个事件循环停住——论文列表、问答、健康检查
-全部一起卡死，前端只能一直转圈。改成「上传即返回 job_id，后台线程解析，
-前端轮询进度」后，大文件解析期间全站依然可用。
+为什么不再用进程内字典：Dockerfile.backend 用 2 个 uvicorn worker，上传请求
+由 worker A 受理、进度查询打到 worker B 时字典里没有该 job_id，前端就看到
+404「任务不存在或已过期」。落库后任意 worker / 重启后都能查到同一份进度，
+并且通过 BEGIN IMMEDIATE 原子抢任务，多个 worker 不会重复解析同一篇。
 
-进程内存储即可：单 uvicorn worker + 本地部署，重启丢失任务不影响已入库数据。
+对外保留 create/get/update/public 签名，调用方（papers.py）改动最小。
 """
 from __future__ import annotations
 
-import threading
+import json
+import os
+import re
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-_LOCK = threading.Lock()
-_JOBS: dict[str, dict] = {}
-_TTL = 2 * 3600  # 2 小时后清掉已完成任务
+from .. import db
+from ..settings import DATA_DIR, UPLOAD_DIR
+
+TERMINAL = {"done", "failed", "error", "duplicate", "canceled"}
+ACTIVE = {"queued", "running", "parsing"}
+_COLUMNS = {"status", "stage", "progress", "result", "error_code", "error_message",
+            "worker_id", "attempts", "started_at", "heartbeat_at", "finished_at"}
 
 
-def create(filename: str, save_path: str, paper_id: str) -> str:
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _decode(row) -> dict:
+    d = dict(row)
+    payload = db.loads(d.get("payload"), {})
+    d.update(payload)
+    d["payload"] = payload
+    d["result"] = db.loads(d.get("result"), None)
+    d["created_epoch"] = _to_epoch(d.get("created_at"))
+    return d
+
+
+def _to_epoch(value: str | None) -> float:
+    if not value:
+        return 0.0
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def create(filename: str, save_path: str, paper_id: str, job_type: str = "upload",
+           **extra) -> str:
+    """上传受理：只写一条 queued 记录，不在这里做任何解析。"""
     job_id = uuid.uuid4().hex[:12]
-    with _LOCK:
-        _JOBS[job_id] = {
-            "id": job_id,
-            "filename": filename,
-            "save_path": save_path,
-            "paper_id": paper_id,
-            "status": "queued",
-            "stage": "排队中",
-            "pages_done": 0,
-            "pages_total": 0,
-            "created_at": time.time(),
-            "updated_at": time.time(),
-            "message": "",
-            "result": None,
-            "dup": None,
-            "version_diff": None,
-        }
-    _cleanup()
+    payload = {
+        "filename": filename, "save_path": save_path, "paper_id": paper_id,
+        "pages_done": 0, "pages_total": 0, "message": "",
+        "dup": None, "version_diff": None, "stage_label": "上传成功，等待解析",
+    }
+    payload.update(extra)
+    db.execute(
+        "INSERT INTO jobs (id,type,status,stage,progress,payload,attempts,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (job_id, job_type, "queued", "uploaded", 0,
+         json.dumps(payload, ensure_ascii=False), 0, _now(), _now()))
     return job_id
 
 
 def get(job_id: str) -> dict | None:
-    with _LOCK:
-        job = _JOBS.get(job_id)
-        return dict(job) if job else None
+    rows = db.query("SELECT * FROM jobs WHERE id=?", (job_id,))
+    return _decode(rows[0]) if rows else None
 
 
 def update(job_id: str, **fields) -> None:
-    with _LOCK:
-        job = _JOBS.get(job_id)
-        if not job:
+    """更新任务：已知字段写列，其余字段写 payload（保持旧调用方式）。"""
+    sets: list[str] = []
+    values: list = []
+    for key, value in fields.items():
+        if key in _COLUMNS:
+            sets.append(f"{key}=?")
+            values.append(json.dumps(value, ensure_ascii=False)
+                          if key == "result" and value is not None else value)
+    with db.get_conn() as conn:
+        row = conn.execute("SELECT payload FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not row:
             return
-        job.update(fields)
-        job["updated_at"] = time.time()
+        payload = db.loads(row["payload"], {})
+        extra = {k: v for k, v in fields.items() if k not in _COLUMNS}
+        if extra:
+            payload.update(extra)
+            sets.append("payload=?")
+            values.append(json.dumps(payload, ensure_ascii=False))
+        sets.append("updated_at=?")
+        values.append(_now())
+        conn.execute(f"UPDATE jobs SET {','.join(sets)} WHERE id=?", (*values, job_id))
+
+
+def list_jobs(limit: int = 50, status: str | None = None) -> list[dict]:
+    sql = "SELECT * FROM jobs"
+    params: list = []
+    if status:
+        sql += " WHERE status=?"
+        params.append(status)
+    sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
+    params.append(max(1, min(limit, 200)))
+    return [_decode(row) for row in db.query(sql, params)]
+
+
+def claim(worker_id: str, job_type: str = "upload") -> dict | None:
+    """原子领取一个任务；优先新任务，其次接管心跳超时的任务（最多重试 1 次）。"""
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat(timespec="seconds")
+    with db.get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM jobs WHERE type=? AND status='queued' "
+            "ORDER BY created_at, id LIMIT 1", (job_type,)).fetchone()
+        recovered = False
+        if not row:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE type=? AND status IN ('running','parsing') "
+                "AND (heartbeat_at IS NULL OR heartbeat_at < ?) AND attempts < 2 "
+                "ORDER BY created_at, id LIMIT 1", (job_type, cutoff)).fetchone()
+            recovered = row is not None
+        if not row:
+            return None
+        now = _now()
+        conn.execute(
+            "UPDATE jobs SET status='running', worker_id=?, attempts=attempts+1, "
+            "started_at=COALESCE(started_at,?), heartbeat_at=?, error_code=?, "
+            "updated_at=? WHERE id=?",
+            (worker_id, now, now, "WORKER_LOST" if recovered else None, now, row["id"]))
+        fresh = conn.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
+        return _decode(fresh)
+
+
+def heartbeat(job_id: str) -> None:
+    db.execute("UPDATE jobs SET heartbeat_at=?, updated_at=? WHERE id=?",
+               (_now(), _now(), job_id))
+
+
+def cancel(job_id: str) -> dict | None:
+    """取消排队/运行中的任务；终态任务原样返回。"""
+    job = get(job_id)
+    if not job:
+        return None
+    if job["status"] in ACTIVE:
+        update(job_id, status="canceled", stage="canceled", progress=0,
+               error_code="CANCELED", error_message="用户取消了任务", finished_at=_now())
+    return get(job_id)
+
+
+def delete(job_id: str, remove_file: bool = True) -> dict | None:
+    """清除任务记录（取消 + 删除）；同时清理已落盘的临时 PDF。"""
+    job = get(job_id)
+    if not job:
+        return None
+    update(job_id, status="canceled", error_code="CANCELED", finished_at=_now())
+    if remove_file:
+        path = job.get("save_path")
+        if path:
+            try:
+                Path(path).unlink(missing_ok=True)
+            except OSError:
+                pass
+    db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+    return job
+
+
+def recover_lost() -> int:
+    """进程启动时把上次遗留的 running 任务重排一次，超过次数则标记失败。"""
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat(timespec="seconds")
+    rows = db.query(
+        "SELECT id, attempts FROM jobs WHERE status IN ('running','parsing') "
+        "AND (heartbeat_at IS NULL OR heartbeat_at < ?)", (cutoff,))
+    n = 0
+    for row in rows:
+        if row["attempts"] < 2:
+            db.execute("UPDATE jobs SET status='queued', updated_at=? WHERE id=?",
+                       (_now(), row["id"]))
+        else:
+            db.execute("UPDATE jobs SET status='failed', error_code='WORKER_LOST', "
+                       "error_message='工作进程失联且重试次数已用完', finished_at=?, "
+                       "updated_at=? WHERE id=?", (_now(), _now(), row["id"]))
+        n += 1
+    return n
 
 
 def public(job: dict) -> dict:
-    """给前端的视图：隐藏服务端路径与整篇解析结果。"""
+    """给前端的安全视图：隐藏服务器路径与整篇解析结果细节。"""
+    created = job.get("created_epoch") or _to_epoch(job.get("created_at"))
+    finished = _to_epoch(job.get("finished_at"))
+    elapsed = round((finished or time.time()) - created, 1) if created else 0.0
+    progress = job.get("progress")
+    if progress is None:
+        progress = 100 if job.get("status") in TERMINAL else 0
     return {
         "job_id": job["id"],
-        "filename": job["filename"],
+        "filename": job.get("filename"),
+        "type": job.get("type", "upload"),
         "status": job["status"],
-        "stage": job["stage"],
-        "pages_done": job["pages_done"],
-        "pages_total": job["pages_total"],
-        "message": job.get("message") or "",
+        "stage": job.get("stage_label") or job.get("stage") or "",
+        "stage_code": job.get("stage") or "",
+        "progress": round(float(progress), 1),
+        "pages_done": job.get("pages_done") or 0,
+        "pages_total": job.get("pages_total") or 0,
+        "message": job.get("message") or job.get("error_message") or "",
+        "error_code": job.get("error_code"),
         "result": job.get("result"),
         "duplicate": job.get("dup"),
         "version_diff": job.get("version_diff"),
-        "elapsed": round(time.time() - job["created_at"], 1),
+        "elapsed": elapsed,
+        "eta_seconds": None,
+        "created_at": job.get("created_at"),
+        "finished_at": job.get("finished_at"),
+        "attempts": job.get("attempts") or 0,
+        "status_url": f"/api/jobs/{job['id']}",
     }
 
 
-def _cleanup() -> None:
-    now = time.time()
-    with _LOCK:
-        for jid in [j for j, d in _JOBS.items()
-                    if d["status"] in ("done", "duplicate", "error")
-                    and now - d["updated_at"] > _TTL]:
-            _JOBS.pop(jid, None)
+def error_code_from(exc: BaseException) -> str:
+    """按异常文本归类错误码，前端据此给中文建议。"""
+    text = f"{exc.__class__.__name__} {exc}".lower()
+    if "cancel" in text:
+        return "CANCELED"
+    if "duplicate" in text:
+        return "DUPLICATE"
+    if "encrypt" in text:
+        return "ENCRYPTED"
+    if "memory" in text or "oom" in text:
+        return "OOM"
+    if "timeout" in text or "timed out" in text:
+        return "TIMEOUT"
+    if "invalid" in text or "not a pdf" in text or "cannot open" in text:
+        return "INVALID_PDF"
+    if "empty" in text or "no chunk" in text:
+        return "PARSE_EMPTY"
+    return "PARSE_ERROR"
+
+
+def write_log(job_id: str, text: str) -> None:
+    """保留失败原因尾部 200 行，便于用户自证而不是只看到一句「解析失败」。"""
+    try:
+        log_dir = Path(DATA_DIR) / "logs" / "jobs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        lines = (text or "").splitlines()[-200:]
+        (log_dir / f"{job_id}.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def log_path(job_id: str) -> Path:
+    return Path(DATA_DIR) / "logs" / "jobs" / f"{job_id}.log"

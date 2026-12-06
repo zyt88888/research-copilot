@@ -10,16 +10,18 @@ from fastapi.middleware.cors import CORSMiddleware
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from .api.cache import router as cache_router
 from .api.chat import router as chat_router
 from .api.code import router as code_router
 from .api.figures import router as figures_router
 from .api.insights import router as insights_router
-from .api.papers import router as papers_router
+from .api.jobs import router as jobs_router
+from .api.papers import _ensure_worker, router as papers_router
 from .api.thumbnails import router as thumbnails_router
 from .api.tracking import router as tracking_router
 from .db import init_db
 from .settings import CORS_ORIGINS
-from .services import llm, embeddings, nmt, tracking
+from .services import llm, embeddings, jobs, nmt, tracking
 
 app = FastAPI(title="科研小助手 Agent", version="0.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS,
@@ -29,6 +31,10 @@ app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS,
 @app.on_event("startup")
 def _start():
     init_db()
+    # 上次进程遗留的运行中任务：心跳超时则重排一次，超过次数标记 WORKER_LOST
+    jobs.recover_lost()
+    # 每个 uvicorn worker 起消费线程；重启后遗留任务无需等新上传即可续跑
+    _ensure_worker()
     # 后台预热离线翻译模型（模型已烘进镜像时秒级完成；不阻塞服务启动）
     threading.Thread(target=nmt.warmup, daemon=True).start()
     # arXiv 动态追踪：按 TRACKING_INTERVAL_HOURS 周期刷新（多 worker 用 SQLite 租约去重）
@@ -46,9 +52,11 @@ def health():
 
 
 app.include_router(papers_router)
+app.include_router(jobs_router)
 app.include_router(chat_router)
 app.include_router(code_router)
 app.include_router(figures_router)
 app.include_router(insights_router)
 app.include_router(thumbnails_router)
 app.include_router(tracking_router)
+app.include_router(cache_router)

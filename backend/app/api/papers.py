@@ -8,14 +8,18 @@ import re
 import shutil
 import tempfile
 import threading
+import time
+import traceback
 import uuid
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
 from pathlib import Path
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel
 
+from ..db import get_conn
 from ..settings import UPLOAD_DIR
 from ..services import (citation_quality, dedup, drill, figures, jobs, parse_worker,
                         pdf_parser, store)
@@ -25,6 +29,14 @@ router = APIRouter(prefix="/api/papers", tags=["papers"])
 # 解析子进程池：常驻 1 个 worker，避免每次上传都重新加载 OCR 模型
 _EXECUTOR: ProcessPoolExecutor | None = None
 _EXEC_LOCK = threading.Lock()
+_WORKER_ID = f"{os.getpid()}-{uuid.uuid4().hex[:6]}"
+_WORKER_STARTED = False
+_WORKER_LOCK = threading.Lock()
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "200"))
+
+
+class BatchDeleteBody(BaseModel):
+    ids: list[str]
 
 
 def _parse_executor() -> ProcessPoolExecutor:
@@ -34,6 +46,42 @@ def _parse_executor() -> ProcessPoolExecutor:
             if _EXECUTOR is None:
                 _EXECUTOR = ProcessPoolExecutor(max_workers=1)
     return _EXECUTOR
+
+
+def _ensure_worker() -> None:
+    """每个 uvicorn worker 起一个消费线程；任务从 jobs 表领取，重启后可续。"""
+    global _WORKER_STARTED
+    if _WORKER_STARTED:
+        return
+    with _WORKER_LOCK:
+        if _WORKER_STARTED:
+            return
+        _WORKER_STARTED = True
+        threading.Thread(target=_worker_loop, name=f"job-worker-{_WORKER_ID}",
+                         daemon=True).start()
+
+
+def _worker_loop() -> None:
+    while True:
+        try:
+            job = jobs.claim(_WORKER_ID, "upload")
+            if not job:
+                time.sleep(0.5)
+                continue
+            _run_job(job["id"], claimed=job)
+        except Exception:
+            traceback.print_exc()
+            time.sleep(0.5)
+
+
+class _Canceled(Exception):
+    pass
+
+
+def _check_cancel(job_id: str) -> None:
+    job = jobs.get(job_id)
+    if job and job["status"] in ("canceled", "failed") and job.get("error_code") == "CANCELED":
+        raise _Canceled()
 
 
 @router.get("")
@@ -262,6 +310,14 @@ def drill_job(job_id: str):
     return job
 
 
+@router.delete("/drill-jobs/{job_id}")
+def drill_job_cancel(job_id: str):
+    job = drill.cancel(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="下钻任务不存在或已过期")
+    return {"ok": True, "job": job}
+
+
 @router.post("/drill-title")
 def drill_title(title: str = Form(...)):
     """给定论文名称，自动检索、校验标题相似度并下载入库。"""
@@ -279,6 +335,15 @@ def job_status(job_id: str):
     return jobs.public(job)
 
 
+@router.delete("/jobs/{job_id}")
+def job_cancel(job_id: str, purge: bool = False):
+    """取消（purge=false）或清除（purge=true）上传任务。"""
+    job = jobs.delete(job_id, remove_file=True) if purge else jobs.cancel(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在或已过期")
+    return {"ok": True, "job": jobs.public(jobs.get(job_id)) if not purge else None}
+
+
 @router.post("/jobs/{job_id}/commit")
 def job_commit(job_id: str, overwrite_id: str | None = Form(None),
                force: bool = Form(False)):
@@ -293,7 +358,8 @@ def job_commit(job_id: str, overwrite_id: str | None = Form(None),
     store.save_paper(parsed, str(save_path), job["paper_id"], overwrite_id=overwrite_id)
     threading.Thread(target=_async_enrich, args=(overwrite_id or job["paper_id"],),
                      daemon=True).start()
-    jobs.update(job_id, status="done", stage="已入库",
+    jobs.update(job_id, status="done", stage="done", stage_label="已入库",
+                progress=100, finished_at=jobs._now(), error_code=None,
                 result={"status": "ok", "paper_id": overwrite_id or job["paper_id"],
                         "title": parsed["title"], "num_pages": parsed.get("num_pages")})
     return jobs.public(jobs.get(job_id))
@@ -302,8 +368,10 @@ def job_commit(job_id: str, overwrite_id: str | None = Form(None),
 @router.post("/upload")
 def upload(file: UploadFile = File(...), overwrite_id: str | None = Form(None),
            force: bool = Form(False), sync: bool = Form(False)):
-    """上传 PDF：保存文件后立刻返回 job_id，解析在后台线程进行，进度靠轮询。
+    """上传受理：校验 → 落盘 → 写 jobs 表 → 202 返回，不再等待解析。
 
+    任务由每个 uvicorn worker 的消费线程从 jobs 表领取；即使请求落到另一个
+    worker、或中途重启容器，前端仍能通过 GET /api/jobs/{id} 查到终态。
     sync=true 时退回同步解析（脚本/命令行一次性导入用）。
     """
     name = Path(file.filename or "paper.pdf").name
@@ -313,15 +381,34 @@ def upload(file: UploadFile = File(...), overwrite_id: str | None = Form(None),
     out_dir.mkdir(parents=True, exist_ok=True)
     pid = overwrite_id or uuid.uuid4().hex[:12]
     save_path = out_dir / f"{pid}_{name}"
+    written = 0
+    limit = MAX_UPLOAD_MB * 1024 * 1024
     with save_path.open("wb") as f:
-        shutil.copyfileobj(file.file, f)
+        while True:
+            chunk = file.file.read(1024 * 1024)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > limit:
+                f.close()
+                save_path.unlink(missing_ok=True)
+                raise HTTPException(status_code=413,
+                                    detail=f"文件超过 {MAX_UPLOAD_MB}MB 上限，请拆分后上传")
+            f.write(chunk)
+    if written == 0:
+        save_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="文件内容为空，请检查 PDF")
 
     if sync:
         return _ingest_sync(save_path, name, pid, overwrite_id, force)
 
-    job_id = jobs.create(name, str(save_path), pid)
-    threading.Thread(target=_run_job, args=(job_id,), daemon=True).start()
-    return {"status": "processing", "job_id": job_id, "filename": name}
+    job_id = jobs.create(name, str(save_path), pid,
+                         overwrite_id=overwrite_id, force=force)
+    _ensure_worker()
+    return JSONResponse(status_code=202, content={
+        "status": "processing", "job_id": job_id, "filename": name,
+        "status_url": f"/api/jobs/{job_id}",
+    })
 
 
 def _ingest_sync(save_path: Path, name: str, pid: str,
@@ -349,50 +436,69 @@ def _ingest_sync(save_path: Path, name: str, pid: str,
     }
 
 
-def _run_job(job_id: str) -> None:
-    """后台任务：解析放到子进程（隔离 GIL）→ 判重 → 落库，全程写进度。"""
-    job = jobs.get(job_id)
+def _run_job(job_id: str, claimed: dict | None = None) -> None:
+    """后台任务：解析放到子进程（隔离 GIL）→ 判重 → 落库，全程写 jobs 表。"""
+    job = claimed or jobs.get(job_id)
     if not job:
         return
     progress_file = str(Path(tempfile.gettempdir()) / f"rp_parse_{job_id}.json")
+    stage_map = {
+        "ocr": ("parsing:ocr", "OCR 识别扫描页"),
+        "cached": ("parsing:text", "读取解析缓存"),
+        "layout": ("parsing:layout", "分析版式与字号"),
+        "text": ("parsing:text", "提取版式与章节"),
+    }
     try:
-        jobs.update(job_id, status="parsing", stage="解析版式与章节结构")
+        jobs.update(job_id, status="running", stage="parsing:layout",
+                    stage_label="准备解析", progress=8,
+                    heartbeat_at=jobs._now())
+        _check_cancel(job_id)
         future = _parse_executor().submit(
             parse_worker.parse_to_progress_file,
             job["save_path"], job["filename"], progress_file)
 
-        kind_stage = {"ocr": "OCR 识别扫描页", "cached": "读取解析缓存",
-                      "layout": "分析版式与字号", "text": "提取版式与章节"}
         while True:
+            _check_cancel(job_id)
+            jobs.heartbeat(job_id)
             try:
                 parsed = future.result(timeout=1.5)
                 break
             except FuturesTimeout:
-                # 轮询子进程写出的进度文件
+                # 轮询子进程写出的进度文件（真实页数，不是伪造进度）
                 try:
                     with open(progress_file, "r", encoding="utf-8") as f:
                         p = json.load(f)
-                    jobs.update(job_id, pages_done=p.get("done", 0),
-                                pages_total=p.get("total", 0),
-                                stage=kind_stage.get(p.get("kind"), "解析中"))
+                    code, label = stage_map.get(p.get("kind"),
+                                                ("parsing:text", "解析中"))
+                    total = max(1, int(p.get("total") or 0))
+                    done = int(p.get("done") or 0)
+                    jobs.update(job_id, pages_done=done, pages_total=p.get("total", 0),
+                                stage=code, stage_label=label,
+                                progress=min(78, 10 + round(60 * done / total)))
                 except Exception:
                     pass
-        jobs.update(job_id, stage="语义去重与版本比对")
+        _check_cancel(job_id)
+        jobs.update(job_id, stage="dedup", stage_label="语义去重与版本比对",
+                    progress=84)
         dup = dedup.find_duplicates(parsed)
         if dup:
             version_diff = dedup.version_diff(dup["paper_id"], parsed) \
                 if dup.get("same_arxiv_family") else None
-            jobs.update(job_id, status="duplicate", stage="检测到重复文献",
+            jobs.update(job_id, status="duplicate", stage="dedup",
+                        stage_label="检测到重复文献，等待确认", progress=100,
+                        error_code="DUPLICATE", finished_at=jobs._now(),
                         dup=dup, version_diff=version_diff,
                         result={"title": parsed.get("title"),
                                 "num_pages": parsed.get("num_pages"),
                                 "suggestion": dup.get("suggestion")})
             return
 
-        jobs.update(job_id, stage="写入索引")
+        jobs.update(job_id, stage="indexing", stage_label="写入分块与向量索引",
+                    progress=92, heartbeat_at=jobs._now())
         store.save_paper(parsed, job["save_path"], job["paper_id"])
         jobs.update(
-            job_id, status="done", stage="已入库",
+            job_id, status="done", stage="done", stage_label="已入库", progress=100,
+            finished_at=jobs._now(),
             result={"status": "ok", "paper_id": job["paper_id"],
                     "title": parsed["title"], "num_pages": parsed.get("num_pages"),
                     "refs_count": len(parsed.get("refs") or []),
@@ -400,11 +506,22 @@ def _run_job(job_id: str) -> None:
                     "ocr_skipped": parsed.get("ocr_skipped", 0)})
         threading.Thread(target=_async_enrich, args=(job["paper_id"],),
                          daemon=True).start()
-    except Exception as exc:  # 任务失败要把原因带回前端，而不是静默卡住
-        import traceback
+    except _Canceled:
+        jobs.update(job_id, status="canceled", stage="canceled",
+                    stage_label="已取消", error_code="CANCELED",
+                    error_message="用户取消了任务", finished_at=jobs._now())
+        try:
+            Path(job["save_path"]).unlink(missing_ok=True)
+        except OSError:
+            pass
+    except Exception as exc:  # 失败要带错误码与日志路径，而不是静默卡住
+        detail = traceback.format_exc()
         traceback.print_exc()
-        jobs.update(job_id, status="error", stage="解析失败",
-                    message=str(exc) or exc.__class__.__name__)
+        jobs.write_log(job_id, detail)
+        jobs.update(job_id, status="failed", stage="failed", stage_label="解析失败",
+                    error_code=jobs.error_code_from(exc), error_message=str(exc),
+                    message=str(exc) or exc.__class__.__name__,
+                    log_path=f"/api/jobs/{job_id}/log", finished_at=jobs._now())
     finally:
         try:
             os.remove(progress_file)
@@ -421,10 +538,26 @@ def _async_enrich(paper_id: str) -> None:
         pass
 
 
+@router.post("/batch-delete")
+def batch_delete(body: BatchDeleteBody):
+    """单事务批量删除，逐条返回结果；不存在的 id 返回 ok=false 与原因。"""
+    return {"results": store.batch_delete_papers(body.ids)}
+
+
 @router.delete("/{paper_id}")
-def delete(paper_id: str):
-    store.delete_paper(paper_id, async_cleanup=True)
-    return {"ok": True}
+def delete(paper_id: str, missing: str = "error"):
+    """删除单篇；missing=ignore 时重复删除返回 200（幂等调用方）。"""
+    if not store.paper_meta(paper_id):
+        if missing == "ignore":
+            return {"ok": True, "deleted": 0, "deleted_chunks": 0, "deleted_refs": 0}
+        raise HTTPException(status_code=404, detail="论文不存在或已被删除")
+    with get_conn() as conn:
+        chunks = conn.execute("SELECT COUNT(*) AS n FROM chunks WHERE paper_id=?",
+                              (paper_id,)).fetchone()["n"]
+        refs = conn.execute("SELECT COUNT(*) AS n FROM refs WHERE paper_id=?",
+                            (paper_id,)).fetchone()["n"]
+    store.delete_paper(paper_id)
+    return {"ok": True, "deleted": 1, "deleted_chunks": chunks, "deleted_refs": refs}
 
 
 @router.delete("")

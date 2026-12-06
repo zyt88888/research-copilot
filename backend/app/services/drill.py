@@ -67,6 +67,19 @@ def get(job_id: str) -> dict | None:
         return _public(job) if job else None
 
 
+def cancel(job_id: str) -> dict | None:
+    """取消下钻任务：运行线程在下一轮循环检查状态后停止。"""
+    with _LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return None
+        if job["status"] != "done":
+            job["status"] = "canceled"
+            job["stage"] = "已取消"
+            job["updated_at"] = time.time()
+        return _public(job)
+
+
 def _cleanup() -> None:
     now = time.time()
     with _LOCK:
@@ -115,6 +128,9 @@ def resolve_arxiv_id(title: str, arxiv_id: str | None = None,
 def _run(job_id: str, selected: list[dict]) -> None:
     ok = exists = failed = 0
     for ref in selected:
+        with _LOCK:
+            if _JOBS.get(job_id, {}).get("status") == "canceled":
+                return
         title = ref.get("title") or ""
         update(job_id, stage=f"检索：{(title or ref.get('raw') or '')[:40]}")
         item = {

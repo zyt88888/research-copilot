@@ -119,6 +119,26 @@ CREATE TABLE IF NOT EXISTS scheduler_lease (
     owner TEXT,
     expires_at TEXT DEFAULT ''
 );
+-- 后台任务持久化：多 uvicorn worker / 容器重启后仍可查到进度（修复上传 404）
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL DEFAULT 'upload',
+    status TEXT NOT NULL DEFAULT 'queued',
+    stage TEXT NOT NULL DEFAULT 'uploaded',
+    progress REAL NOT NULL DEFAULT 0,
+    payload TEXT DEFAULT '{}',
+    result TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    worker_id TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT '',
+    started_at TEXT,
+    heartbeat_at TEXT,
+    finished_at TEXT,
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_chunks_paper ON chunks(paper_id, seq);
 CREATE INDEX IF NOT EXISTS idx_refs_paper ON refs(paper_id);
 CREATE INDEX IF NOT EXISTS idx_trans_chunk ON translations(chunk_id, lang);
