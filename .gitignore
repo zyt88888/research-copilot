@@ -16,8 +16,9 @@ out/
 .turbo/
 
 # 运行期数据（演示库 app.db 与 uploads 随仓库提供，仅忽略临时文件）
-data/pg/                # PostgreSQL 数据目录（阶段2）
-data/backup/            # 迁移前自动备份（含数据库快照，不入库）
+# PostgreSQL 数据目录 / 迁移前备份（阶段2）
+data/pg/
+data/backup/
 data/cache/
 data/app.db-wal
 data/app.db-shm
