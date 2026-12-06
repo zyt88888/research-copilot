@@ -1,0 +1,419 @@
+# 科研小助手 Agent（Research Copilot）
+
+面向科研文献工作流的本地优先 Agent 系统：**PDF 细粒度解析 → 语义去重与版本比对 → 抗幻觉 RAG 问答 → 中英对照翻译 → 引用图谱与前沿挖掘 → 论文写作 Copilot**，六模块由 Agent 统一编排。
+
+Lite 版零外部依赖即可启动（无 API Key 自动降级离线模式），配置 DeepSeek 后全部模块切换为 LLM 模式。
+
+---
+
+## 1. 功能一览
+
+| 模块 | 能力 | 关键实现 |
+|---|---|---|
+| PDF 管理 | 单篇 / 批量上传（多选、拖拽、并发 2 篇入库并汇总结果），基于内容的语义去重提示 | MinHash 指纹 + arXiv 系列判定；批量上传汇总「重复跳过 N 篇，建议保留最新版本」，失败条目逐条展示 |
+| PDF 解析 | 双栏还原、字号聚类标题树、标题/作者/机构、表格转 MD、公式与图注抽取、参考文献识别、阅读器内联原图 | PyMuPDF + 版面规则，解析结果缓存；机构信息优先取原 PDF 首页文本（OCR 回退），图表按 bbox 2× 裁剪后懒加载 |
+| 语义去重 | 同一论文不同版本的自动归并与差异比对 | 64-permutation MinHash + shingle(5)，`DUP_THRESHOLD=0.45`，arXiv 底号强关联 |
+| 抗幻觉 RAG | 检索 → 证据约束作答 → 引用校验 | BM25 + 稠密向量 + RRF；低置信拒答；生成后剔除无依据引用 |
+| 翻译 | 全文/段落翻译，中英对照阅读（左右双栏 + 同步滚动 + 可拖拽分隔条）、划词/悬停翻译 | 公式、代码块、URL、`[12]` 引用做占位符保护；分隔条 0.3–0.7 可调，双击复位 |
+| 引用图谱 | PageRank 分层（bedrock / frontier / normal）、Future Work 状态判定、一键生成领域综述 | NetworkX DiGraph + 关键词重合度；综述仅用库内元数据，LLM 引用 `[P#]` 逐条校验，离线走抽取式模板 |
+| 学术写作 Copilot | 大纲、Mermaid/TikZ/Graphviz/Matplotlib 图、CSV→图表（ECharts 预览 / TikZ / Mermaid 源码）、中→英学术翻译 | 证据驱动生成，输出附真实参考文献；CSV 转图可选三种目标格式；中→英需在线模型，离线明确提示不伪造译文 |
+| Agent | 规划 → 工具调用 → 观察 → 汇总（SSE 流式）；文献 / 写作 / 代码 / 综合四类专家按关键词自动路由 | 15 个工具，最多 6 步，JSON function calling；专家只暴露自己的工具子集；按「工具+关键参数」语义去重；每次执行落库，可回放 trace |
+| 图表理解 | 「图 N 展示了什么」定位图注、裁剪原图、OCR 图内文字并作答 | 图注正则定位 + PyMuPDF 区域渲染 + PaddleOCR，问答页与 Agent `figure_lookup` 双入口 |
+| 长文档分层检索 | 章节级粗索引 → 块级下钻 → 与全局检索 RRF 合并 | 百页长文 recall@1 0.80（全局 hybrid 0.75），问答页可开关 |
+| 版本比对 | 同一 arXiv 系列两版的差异 | 正文重合度 + 章节增删 + 可选 LLM 多维对比，独立 `/compare` 页 |
+| 元数据补全 | 上传后自动补全题录 | 后台线程调 arXiv metadata 补 title/authors/year/abstract，失败降级不阻塞上传 |
+| 论文检索 | arXiv / Semantic Scholar 双源关键词检索与一键入库 | 双源合并去重、S2 限流退避 + 结果缓存，单源失败不拖垮另一源 |
+| 参考文献下钻 | 按论文名称或参考文献列表自动检索并下载入库 | 引用含金量打分（正文提及 + 语义线索 + 章节位置），默认剔除应付式引用；标题相似度 ≥0.55 才入库；后台任务可查进度 |
+| arXiv 动态追踪 | 从本地库提炼主题 → 定时抓最新论文 → 相关度排序 → 推荐理由 / 点赞踩 | 进程内调度 + SQLite 租约（多 worker 不重复执行）；开源代码优先；`feedback` 表按用户画像重排 |
+
+前端 8 个页面：文库 / 追踪推荐 / 问答 / 阅读器（划词与悬停翻译、证据 bbox 高亮、正文 [n] ↔ References 双向跳转、左右对照同步滚动、Markdown/HTML/原版 PDF 导出）/ 图谱（力导向交互）/ 写作 Copilot / Agent（执行 + 历史）/ 版本比对。
+统一空态 / 错误态 / 骨架屏组件（`web/components/State.tsx`）；≤768px 移动端适配：导航横向滑动、卡片单列、图谱画布横向拖看、划词浮层宽度自适应。
+
+---
+
+## 2. 目录结构
+
+```
+research-copilot/
+├── backend/
+│   ├── app/
+│   │   ├── api/            # papers.py / chat.py（问答、比对、Agent 执行历史）
+│   │   ├── services/       # pdf_parser, dedup, store, rag, translate, graph, survey, copilot, agent, arxiv, scholar, figures, insights, codeexec, enrich, llm, embeddings, citation_quality, drill, tracking
+│   │   ├── main.py         # FastAPI 入口（app.main:app）
+│   │   ├── db.py           # SQLite（WAL，无 ORM）
+│   │   └── settings.py     # 环境变量
+│   ├── scripts/            # fetch_papers.py / bench_agent.py / bench_retrieval.py / demo_e2e.py
+│   ├── tests/              # pytest，隔离临时库
+│   ├── requirements.txt
+│   └── .env.example
+├── web/                    # Next.js 14 App Router + TypeScript
+│   ├── app/                # page.tsx / track / chat / reader / graph / copilot / agent / compare
+│   └── components/         # State.tsx（统一空态 / 错误态 / 骨架屏）
+├── data/                   # SQLite 与 PDF（Docker 时挂载到 /app/data）
+├── docs/                   # 技术文档、评分映射与界面截图
+├── docker-compose.yml
+├── Dockerfile.backend
+├── Dockerfile.web
+├── AGENT_BENCHMARK.md      # Agent 评测报告
+├── 科研小助手_演示视频_1080p.mp4
+└── 科研小助手_演示视频_1080p.srt
+```
+
+---
+
+## 3. 快速开始
+
+### 3.1 Docker（推荐，已实测）
+
+```bash
+cd research-copilot
+docker compose build          # 首次约 3–5 分钟
+docker compose up -d
+docker compose ps             # backend 应为 Up (healthy)
+```
+
+打开 <http://localhost:3000>。
+
+> 国内网络需先给 Docker 配镜像加速（`~/.docker/daemon.json` 的 `registry-mirrors`），否则拉基础镜像会卡住。
+> 后端镜像默认用阿里云 PyPI 镜像装依赖，可加 `--build-arg PIP_INDEX_URL=...` 覆盖。
+> 中文 OCR 模型（PP-OCRv6 det + rec）已预下载并烘进后端镜像，**断网也能识别扫描件**，无需额外挂卷。
+> 启动后可通过 <http://localhost:8000/api/health> 检查后端状态，通过 <http://localhost:8000/docs> 查看接口文档。
+
+### 3.2 本地启动（不用 Docker）
+
+前置：Python 3.10、Node 18+。
+
+```bash
+# 后端
+cd backend
+python -m pip install -r requirements.txt
+copy .env.example .env          # 填入 LLM_API_KEY（可留空，自动离线模式）
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+# 前端（另开一个终端）
+cd web
+npm install
+npm run dev
+```
+
+Windows 可直接双击 `启动.bat` 与 `启动前端.bat`。
+
+> 注意：后端必须在 `backend` 目录下以 `app.main:app` 启动；在 `backend` 里新建 `main.py` 再跑 `uvicorn main:app` 只会得到一个空壳服务。
+
+---
+
+## 4. 配置项（`backend/.env`）
+
+| 变量 | 说明 | 默认 |
+|---|---|---|
+| `LLM_BASE_URL` | OpenAI 兼容网关 | `https://api.deepseek.com/v1` |
+| `LLM_API_KEY` | 留空则离线模式 | 空 |
+| `LLM_MODEL` | 模型名 | `deepseek-chat` |
+| `EMBEDDING_PROVIDER` | `hash`（零依赖）或 `http` | `hash` |
+| `DATA_DIR` / `DB_PATH` | 数据目录 / 数据库路径 | `./data` |
+| `DUP_THRESHOLD` | 去重阈值 | `0.45` |
+| `RETRIEVE_TOP_K` | 检索条数 | `8` |
+| `OCR_ENABLED` / `OCR_LANG` | 扫描件 OCR | `1` / `ch` |
+| `S2_API_KEY` | Semantic Scholar Graph API 提额（可空） | 空 |
+| `TRACKING_ENABLED` | 是否开启 arXiv 定时追踪 | `1` |
+| `TRACKING_INTERVAL_HOURS` | 追踪刷新周期（小时） | `6` |
+| `TRACKING_LIMIT_PER_QUERY` | 每条主题查询抓取条数 | `12` |
+| `TRACKING_MAX_ITEMS` | 单次刷新最多保留候选数 | `40` |
+
+Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/app/data/app.db` 覆盖进容器，避免读到宿主机的绝对路径。
+
+---
+
+## 5. 主要 API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 健康检查，返回 `llm` / `embedding` 状态 |
+| GET/POST | `/api/papers` | 论文列表 / 上传 PDF（自动解析、去重、建索引；批量上传由前端并发 2 篇调用并汇总结果） |
+| GET | `/api/papers/discover?source=arxiv\|s2\|both` | arXiv / Semantic Scholar 双源在线检索 |
+| POST | `/api/papers/fetch-arxiv` | 按 arXiv id 下载 PDF 并入库（`exists` / `duplicate` / `ok` 三种状态） |
+| DELETE | `/api/papers/{id}` | 删除论文及其切片、引用 |
+| GET | `/api/papers/{id}/chunks` | 阅读器分页切片（含 bbox） |
+| GET | `/api/papers/{id}/export?format=md\|html&lang=both` | 整篇导出 Markdown / HTML，可附加已缓存中文译文 |
+| GET | `/api/papers/{id}/pdf` | 下载原始 PDF（保持原版式） |
+| GET | `/api/papers/{id}/figures?limit=40` | 图文列表：图号 / 页码 / 图注（无 figure 块时退化为编号图注） |
+| GET | `/api/papers/{id}/figures/{n}/image` | 按需裁切第 N 张图为 PNG（阅读器内联展示，禁用 OCR 避免内存峰值） |
+| POST | `/api/chat` | RAG 问答（返回 sources / 置信度 / mode；`hierarchical=true` 走长文档分层检索；问「图 N」自动走图表理解通道） |
+| GET | `/api/figures/{paper_id}/{n}?q=` | 定位第 N 张图：图注 + 裁剪原图 + 图内 OCR 文字 |
+| GET | `/api/figures/img/{name}` | 图表裁剪产物（文件名白名单校验） |
+| POST | `/api/compare` | 多论文多维度对比 |
+| GET | `/api/graph` | 引用图谱 + PageRank 分层（结果版本化缓存，返回 `cached`） |
+| GET | `/api/future` | Future Work 抽取与 open/resolved 判定 |
+| POST | `/api/survey` | 基于图谱与库内元数据生成领域综述（`mode=llm\|offline`，引用逐条校验） |
+| POST | `/api/translate` | 段落 / 整篇翻译（`target=en` 中→英需在线模型，离线返回明确提示） |
+| POST | `/api/copilot/{outline,diagram,csv}` | 大纲 / 图表（mermaid、tikz、graphviz、matplotlib）/ CSV 转图表（`target=echarts\|tikz\|mermaid`） |
+| POST | `/api/code/run` | 受限 Python 沙箱执行（返回 stdout / 图片产物） |
+| GET | `/api/code/artifact/{name}` | 读取沙箱产出的图片 |
+| GET | `/api/insights/reproducibility?paper_id=` | GitHub 仓库复现性评分（stars / License / 维护状态） |
+| GET | `/api/insights/recommend?paper_id=&top_k=5` | 库内相关论文推荐：混合检索召回 + 引用关系/共同作者/开源代码加权，附推荐理由 |
+| GET | `/api/papers/{id}/refs/quality` | 参考文献引用含金量打分（正文提及 / 语义线索 / 章节位置） |
+| POST | `/api/papers/{id}/drill` | 参考文献批量下钻（`limit` / `min_score` / `quality_filter` / `ref_ids`），返回后台任务 id |
+| GET | `/api/papers/drill-jobs/{job_id}` | 下钻任务进度与逐条结果 |
+| POST | `/api/papers/drill-title` | 按论文名称检索（标题相似度 ≥0.55）并下载入库 |
+| GET | `/api/tracking?user_id=` | arXiv 追踪推荐列表（相关度 + 代码加分 + 用户反馈重排） |
+| POST | `/api/tracking/refresh` | 立即抓取最新论文（不传 `queries` 则按本地库自动提炼主题） |
+| POST | `/api/tracking/feedback` | 点赞 / 踩 / 取消（`vote=1/-1/0`，多用户互不影响） |
+| GET | `/api/tracking/status` | 定时任务状态、上次运行、主题词与个人反馈统计 |
+| POST | `/api/tracking/{id}/add` | 把追踪到的 arXiv 论文下载并入库 |
+| POST | `/api/agent/run` | Agent SSE 流：`start → plan → step_start → tool_result → token → final` |
+| GET | `/api/agent/runs?limit=30` | 执行历史列表（状态 / 耗时 / 摘要） |
+| GET/DELETE | `/api/agent/runs/{run_id}` | 回放单次 trace 与最终答案 / 删除记录 |
+| POST | `/api/compare/version-diff` | 两版正文重合度 + 章节增删 + 差异摘要 |
+
+---
+
+## 6. 评测
+
+Agent 基准测试（10 个固定任务，真实调用 DeepSeek）：**成功率 10/10，平均 1.4 步，平均 23.7 秒，8/10 任务带页码引用**。
+
+```bash
+cd backend
+python scripts/bench_agent.py
+```
+
+完整环境、逐任务明细与局限见 [AGENT_BENCHMARK.md](AGENT_BENCHMARK.md)。
+
+检索质量基准（`backend/scripts/bench_retrieval.py`，BEIR 风格 qrels，可换公开数据集）在演示库 20 条冒烟查询上实测：
+
+| 模式 | Recall@1 | Recall@5 | Recall@10 | MRR@10 |
+|---|---|---|---|---|
+| hybrid（BM25+向量+RRF） | 0.75 | 0.95 | 1.00 | 0.833 |
+| hierarchical（长文档分层） | **0.80** | 0.95 | 1.00 | **0.867** |
+
+```bash
+docker exec research-copilot-backend python /app/scripts/bench_retrieval.py --mode hierarchical
+# 自定义评测集：--qrels your_qrels.jsonl（每行 {"qid","query","relevant_papers":[...]}）
+```
+
+### 6.1 OCR 扫描件实测
+
+把 FlashAttention 前 2 页渲染为纯图片 PDF（无文本层）模拟扫描件，上传后：
+
+- `page_flags`：第 1、2 页均为 `ocr`（PaddleOCR 3.x，`enable_mkldnn=False` 规避 oneDNN 崩溃）；
+- 切片：2 个，`kind` 全部为 `ocr`，页码正确；
+- 基于该论文提问：`mode=llm`，答案与引用均来自 OCR 文本。
+
+> PaddleOCR 模型已固化在后端镜像中，断网可直接识别；库内无模型且离线时降级为 `needs_ocr`，阅读器给出「扫描页未识别」提示。
+
+---
+
+## 6.2 定期抓取最新论文
+
+赛题要求的「长时间自主科研监控」通过**计划任务 + 已有入库管线**实现，无需常驻进程：
+
+```bash
+# 抓最近 7 天投稿的 RAG 论文（按投稿时间倒序，日期过滤后入库）
+docker exec research-copilot-backend python /app/scripts/fetch_papers.py \
+    --query "retrieval augmented generation" --days 7 --limit 10
+```
+
+Windows 一键注册每日任务（默认每天 09:00）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup_schedule.ps1 `
+    -Query "retrieval augmented generation" -Days 7 -Limit 10 -Time 09:00
+# 立即跑一次：Start-ScheduledTask -TaskName research-copilot-fetch-arxiv
+# 取消：Unregister-ScheduledTask -TaskName research-copilot-fetch-arxiv -Confirm:$false
+```
+
+Linux/macOS 用 cron 等价实现：
+
+```cron
+0 9 * * * docker exec research-copilot-backend python /app/scripts/fetch_papers.py --query "retrieval augmented generation" --days 7 --limit 10
+```
+
+已入库的论文按 arXiv 底号判重，重复抓取不会产生副本；抓取的新论文自动进入检索、图谱与问答范围。
+
+---
+
+## 6.3 代码执行沙箱
+
+Agent 内置 `run_python` 工具，可在隔离环境中做数据处理与绘图（`pandas` / `numpy` / `scipy` / `matplotlib`）：
+
+- 独立临时工作目录，工作目录预置 `papers.json`（库内题录：`id/title/year/num_pages`）
+- 20 秒超时、环境变量白名单（不传递任何 API Key）、`-I` 隔离模式
+- AST 静态检查拦截危险模块/调用/逃逸链属性（`__mro__`/`__globals__` 等），POSIX 下另加 `setsid` + CPU 30s / 地址空间 3GB 资源限制（兼容 numpy/pandas 正常导入）
+- 生成的图片由系统回收，在 Agent 页面「工具返回」里直接预览
+
+直接调用：
+
+```bash
+curl -X POST http://localhost:8000/api/code/run \
+  -H "content-type: application/json" \
+  -d '{"code":"import numpy as np, matplotlib.pyplot as plt\nplt.bar([1,2,3],[3,1,2])\nplt.savefig(\"c.png\")"}'
+# → {"ok":true,"stdout":"","images":[{"name":"c.png","url":"/api/code/artifact/xxxx_c.png"}]}
+```
+
+---
+
+## 6.4 GitHub 复现性评估与相关推荐
+
+阅读器页面的「🔬 学术洞察」卡片自动给出两项信息，Agent 也可通过工具查询：
+
+- **复现性评分（0–100）**：从摘要与正文中抽取 `github.com/owner/repo`，调用 GitHub API 拉取 stars / forks / License / 最近推送时间，按「存在仓库、社区规模、维护活跃度、License 明确」加权打分并给出结论。
+- **相关论文推荐**：以标题+摘要为查询走 `hybrid_search`（`per_paper=1` 保证跨论文覆盖），聚合去重后返回 Top‑K，点击「阅读 →」直接跳转。
+
+```bash
+curl "http://localhost:8000/api/insights/reproducibility?paper_id=<id>"
+# → {"score":100,"verdict":"找到 2 个可访问仓库；最高 25258 stars；近期仍在维护；含明确 License",...}
+
+curl "http://localhost:8000/api/insights/recommend?paper_id=<id>&top_k=5"
+# → {"items":[{"paper_id":"...","title":"...","score":0.31}, ...]}
+```
+
+GitHub API 结果缓存 600 秒；未配置网络或仓库无法访问时 `found=false`，评分相应下调，不影响页面其余部分渲染。
+
+---
+
+## 6.5 图表理解（多模态）
+
+对「FlashAttention 论文的图 1 展示了什么？」这类问题，系统自动走图表理解通道（也可由 Agent `figure_lookup` 工具调用）：
+
+1. 图注正则（`Figure N` / `图 N`）在解析期抽取的 figure/caption 块中定位目标图；
+2. PyMuPDF 按 bbox 外扩裁剪，2× 渲染 PNG（经 `/api/figures/img/...` 提供，文件名白名单防目录穿越）；
+3. PaddleOCR 识别图内文字（坐标轴、图例），与图注、同页正文一起作为作答唯一依据；
+4. 问答页直接渲染裁剪原图 + 解释 + 图内识别文字，并附页码溯源。
+
+阅读器另提供图表内联：`GET /api/papers/{id}/figures` 列出图号/页码/图注，正文中的图注块按图号懒加载 `/api/papers/{id}/figures/{n}/image` 原图；该接口以 `with_ocr=False` 裁图，避免批量打开论文时反复触发 OCR 造成内存峰值，问答通道仍保留 OCR 作为作答依据。
+
+PDF 路径按「原路径 → DATA_DIR 相对 → uploads 多模式回退」解析，容器与换机场景均可定位原文件。
+
+## 6.6 Semantic Scholar 双源检索
+
+`GET /api/papers/discover?source=arxiv|s2|both` 同时查询 arXiv 与 Semantic Scholar（Graph API），结果合并去重（arXiv id 优先），候选卡展示 S2 的被引数与 venue：
+
+- S2 无 Key 共享配额有限，客户端做 5/15/30s 指数退避 + 300 秒结果缓存；可配 `S2_API_KEY` 提额；
+- `source=both` 时单源失败只进 `partial_errors`，不拖垮另一源；
+- 无 arXiv id 的 S2 结果暂不可一键入库（无公开 PDF 直链），在候选卡上明确标注。
+
+---
+
+## 6.7 参考文献下钻与 arXiv 动态追踪（赛题模块四）
+
+**引用含金量**（`GET /api/papers/{id}/refs/quality`）：对每条参考文献统计
+
+1. 正文提及（数字引用标记 `[n]` + 标题关键词命中，排除参考文献块本身）；
+2. 上下文语义线索（提出/改进/采用/对比/启发/指出局限，中英文均可）；
+3. 引用章节位置（方法/实验 > 相关工作/引言）。
+
+加权得 0-100 分：≥60 高价值、30-59 一般、1-29 弱引用、0 为「仅列入参考文献、正文零提及」的应付式引用。
+`POST /api/papers/{id}/drill` 默认只下钻 ≥30 分的文献，逐条解析 arXiv id → 下载解析入库，进度可通过任务 id 轮询。
+演示库实测：T5 论文 27 条参考文献分析耗时 **1.5 s**，识别高价值 3 条、一般 8 条、弱引用 11 条、应付式 5 条。
+
+**arXiv 动态追踪**（`/track` 页）：从本地库标题/摘要提炼 3 组主题词 → arXiv 按投稿时间倒序检索 → 与库内每篇论文算词面覆盖 + 向量相似度（0.75/0.25）→ 给出可核实理由（最相近的库内论文、共同作者、开源仓库、投稿时间）→ 点赞/踩写入 `feedback` 表并按用户画像重排。
+演示库 23 篇实测：3 组主题、单次抓取 22 篇最新论文约 **18 s**；附带 GitHub 仓库的论文有 0.18 推荐加分，排在同等相关度论文之前。
+定时刷新默认 6 小时一次，用 SQLite 租约保证 2 个 uvicorn worker 同一时刻只有一个真正执行；断网时失败只记录 `track_runs`，不影响在线功能。
+
+---
+
+## 7. 演示
+
+**演示视频**：根目录 [`科研小助手_演示视频_1080p.mp4`](科研小助手_演示视频_1080p.mp4)，时长 **6 分 14 秒**，1920×1080、MP4，普通话讲解并配中文字幕。内容覆盖项目介绍、核心功能实操与 AI 技术亮点；配套字幕文件为 [`科研小助手_演示视频_1080p.srt`](科研小助手_演示视频_1080p.srt)。
+
+评分点与代码的对应关系（能力 → 页面 → 接口 → 代码 → 截图）见 [`docs/评分映射.md`](docs/评分映射.md)；技术文档见 [`docs/科研小助手_技术文档.pdf`](docs/科研小助手_技术文档.pdf)（23 页，含架构图、AI 选型理由、集成方式、优化策略与创新点）。
+
+### 7.1 界面截图（演示库 23 篇）
+
+| 文库（去重 + 扫描件标记） | 问答（证据溯源） |
+|---|---|
+| ![文库](docs/screenshots/01-library.png) | ![问答](docs/screenshots/02-chat.png) |
+
+| 阅读器（页码 + 章节） | 引用图谱（PageRank 分层 + 版本虚线） |
+|---|---|
+| ![阅读器](docs/screenshots/03-reader.png) | ![图谱](docs/screenshots/04-graph.png) |
+
+| 写作 Copilot | Agent（执行 + 历史） | 版本比对 |
+|---|---|---|
+| ![Copilot](docs/screenshots/05-copilot.png) | ![Agent](docs/screenshots/06-agent.png) | ![版本比对](docs/screenshots/07-compare.png) |
+
+| 图表理解（图 N 问答 + 裁剪原图） | 移动端 390px | 双源检索（arXiv + S2） |
+|---|---|---|
+| ![图表理解](docs/screenshots/11-figure.png) | ![移动端](docs/screenshots/12-mobile.png) | ![双源检索](docs/screenshots/13-s2.png) |
+
+---
+
+## 8. 已知局限
+
+- OCR 对低质量 / 手写扫描件识别率有限；中文扫描件需设 `OCR_LANG=ch`。
+- 图谱首次计算约 8–10 秒，结果按 `graph_version` 缓存进 SQLite（论文增删自动失效），命中后 < 0.5 秒。
+- 演示库随包提供 23 篇（核心论文 + 1 份扫描件 + 1 组版本对），8,527 切片 / 1,139 条参考文献 / 796 条中文译文，图谱写回缓存后二次打开 0.3 秒。
+- 图表理解依赖解析期抽取的 figure/caption 块与图注编号；无编号图注的论文按出现顺序近似定位。
+- Agent 评测集 10 条为自建小集，不等同公开 benchmark。
+- 解析器对极少数双栏 PDF 会出现单词粘连（如 `otherstrategies`），可在阅读页手动核对原文。
+
+---
+
+## 9. 技术栈
+
+后端 FastAPI / Uvicorn / PyMuPDF / NetworkX / SQLite（WAL）/ NumPy / pytest；
+前端 Next.js 14 (App Router) / React 18 / TypeScript / 手写 SVG 力导向（不引 d3）；
+模型 DeepSeek（OpenAI 兼容），Embedding 默认 384 维特征哈希。
+
+---
+
+## 10. 系统架构
+
+```mermaid
+flowchart TD
+    UI["Web 前端（7 页面，Next.js 14）"] -->|REST / SSE| API["FastAPI（app.main:app）"]
+    API --> PARSE["pdf_parser：版式重建 + OCR（PaddleOCR 中文）"]
+    PARSE --> DB[("SQLite：papers / chunks / refs / runs / graph_cache")]
+    API --> RAG["RAG：BM25 + Dense + RRF 融合"]
+    RAG --> GUARD["证据约束 + 引用校验 + 低置信拒答"]
+    GUARD --> LLM["LLM 网关（DeepSeek）｜离线摘录降级"]
+    API --> GRAPH["graph：被引匹配 + PageRank + Future Work"]
+    GRAPH --> DB
+    API --> DEDUP["dedup：MinHash + arXiv 系列版本比对"]
+    API --> AGENT["agent：规划 → 15 工具调用 → 流式汇总"]
+    AGENT --> RAG & GRAPH & DEDUP & TRANS["translate：占位符保护"]
+```
+
+**降级链**：无 `LLM_API_KEY` → 抽取式问答；无向量 API → 384 维特征哈希；无 OCR 模型且离线 → `needs_ocr` 标记。
+
+---
+
+## 11. 评审包内容
+
+| 项 | 内容 |
+|---|---|
+| repo | `backend/` + `web/` + Dockerfile + docker-compose + 测试与脚本 |
+| Git 记录 | GitHub 仓库 <https://github.com/zyt88888/research-copilot> 保留完整提交历史 |
+| 环境配置 | `backend/.env.example`、后端 `requirements.txt`、前端 `package.json` 与锁文件；不包含真实密钥 |
+| 自主探索 | arXiv / Semantic Scholar 双源检索与一键入库、定期抓取最新投稿、Python 沙箱、GitHub 复现性与相关推荐、图表理解（README §6.2–6.6） |
+| data | 演示库 `data/app.db`（23 篇：核心论文 + 1 份扫描件 + 1 组版本对，8,527 切片 / 1,139 参考文献 / 796 条中文译文）+ `uploads/` 25 个 PDF |
+| README | 本文件（项目介绍、技术架构、安装运行、API、评测、局限与团队信息） |
+| 技术文档 | `docs/科研小助手_技术文档.pdf`（23 页，含项目概述、需求分析、系统架构、AI 选型/集成/优化、核心功能、测试部署、总结与技术创新/应用创新） |
+| 自动化测试 | `backend/tests/`：117 条测试全部通过，0 跳过（2026-11-18 实测） |
+| 评测报告 | `AGENT_BENCHMARK.md`（10 任务成功率 10/10） |
+| 评分映射 | `docs/评分映射.md`（能力 → 页面 → 接口 → 代码 → 截图，含实测指标与已知不足） |
+| 演示视频 | `科研小助手_演示视频_1080p.mp4`（6 分 14 秒、1920×1080、MP4、普通话讲解）与配套 SRT 中文字幕 |
+
+冷启动：
+
+```bash
+docker compose up -d --build     # 首次构建较慢，之后秒级
+```
+
+中文 OCR 模型已内置镜像，断网可用；无 Key 时全部功能自动走离线降级，仍可完整演示。
+
+---
+
+## 12. 团队信息
+
+| 项 | 内容 |
+|---|---|
+| 参赛团队 | 队伍、学校、成员与指导教师信息以大赛报名平台登记内容为准 |
+| 后端与 AI | PDF 解析、混合检索、引用校验、翻译保护、图谱、写作 Copilot 与多专家 Agent |
+| 前端与交互 | 文库、阅读器、问答、图谱、Copilot、Agent 与版本比对页面的实现和响应式适配 |
+| 测试与文档 | 自动化测试、复现实验、Docker 部署、技术文档、评分映射与演示视频 |
+
+---
+
+## 13. 致谢
+
+感谢全国高校 AI 大模型挑战赛提供的赛题与评审机会；感谢 DeepSeek 提供 OpenAI 兼容推理网关；本项目解析、检索、图谱、Agent 编排均为手写实现，参考了 PyMuPDF、NetworkX、PaddleOCR、Next.js 的公开文档。
