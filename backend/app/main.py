@@ -14,6 +14,7 @@ from .api.cache import router as cache_router
 from .api.chat import router as chat_router
 from .api.code import router as code_router
 from .api.figures import router as figures_router
+from .api.health import router as health_router
 from .api.insights import router as insights_router
 from .api.jobs import router as jobs_router
 from .api.papers import _ensure_worker, router as papers_router
@@ -53,6 +54,7 @@ def health():
 
 app.include_router(papers_router)
 app.include_router(jobs_router)
+app.include_router(health_router)
 app.include_router(chat_router)
 app.include_router(code_router)
 app.include_router(figures_router)

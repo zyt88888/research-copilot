@@ -30,6 +30,7 @@ def events(job_id: str):
     """SSE 进度；SSE 不可用时前端自动退化为轮询（见 web/lib/http.ts）。"""
     def stream():
         last = None
+        ticks = 0
         for _ in range(1800):  # 上限 30 分钟；解析本身可能较慢，但不伪造进度
             job = jobs.get(job_id)
             if not job:
@@ -46,6 +47,10 @@ def events(job_id: str):
                 yield f"event: done\ndata: {payload}\n\n"
                 return
             time.sleep(1)
+            ticks += 1
+            if ticks % 15 == 0:
+                # 注释帧：进度长时间不变时维持连接，前端无 data 行会安全忽略
+                yield ": keep-alive\n\n"
         yield ("event: error\ndata: "
                + json.dumps({"detail": "进度订阅超时，请稍后刷新查看"}, ensure_ascii=False)
                + "\n\n")

@@ -25,6 +25,50 @@ ACTIVE = {"queued", "running", "parsing"}
 _COLUMNS = {"status", "stage", "progress", "result", "error_code", "error_message",
             "worker_id", "attempts", "started_at", "heartbeat_at", "finished_at"}
 
+# 阶段细分（改造提示词 5.1）：前端进度条按这个顺序显示，每个 stage 都对应
+# 一次真实的后台动作，不是按时间伪造的假进度。解析期间的页内进度由
+# parse_worker 逐页写出的 done/total 驱动，其余阶段在动作切换点上报。
+STAGES = (
+    "uploaded",            # 上传受理，已落盘
+    "hashing",             # 校验文件头 + 计算 sha256
+    "parsing:layout",      # 分析版式与字号
+    "parsing:text",        # 提取正文与章节
+    "parsing:ocr",         # OCR 识别扫描页
+    "parsing:tables",      # 整理表格/公式块
+    "dedup",               # 语义去重与版本比对
+    "embedding",           # 生成语义向量
+    "indexing",            # 写入分块与向量索引
+    "enriching",           # 补全论文元数据
+    "done",                # 已入库
+)
+STAGE_LABELS = {
+    "uploaded": "上传完成，等待解析",
+    "hashing": "校验文件完整性",
+    "parsing:layout": "分析版式与字号",
+    "parsing:text": "提取正文与章节",
+    "parsing:ocr": "OCR 识别扫描页",
+    "parsing:tables": "整理表格与公式块",
+    "dedup": "语义去重与版本比对",
+    "embedding": "生成语义向量",
+    "indexing": "写入分块与向量索引",
+    "enriching": "补全论文元数据",
+    "done": "已入库",
+    "duplicate": "检测到重复文献，等待确认",
+    "canceled": "已取消",
+    "failed": "解析失败",
+}
+# 每个阶段的进度基准（0-100）。解析阶段 8→78 由真实页数插值覆盖。
+STAGE_PROGRESS = {
+    "uploaded": 0, "hashing": 5, "parsing:layout": 8, "parsing:text": 10,
+    "parsing:ocr": 10, "parsing:tables": 78, "dedup": 84, "embedding": 88,
+    "indexing": 92, "enriching": 98, "done": 100,
+}
+
+
+def stage_label(stage: str) -> str:
+    """阶段码 → 中文文案；自定义 stage_label 优先（旧任务兼容）。"""
+    return STAGE_LABELS.get(stage, stage or "")
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -188,6 +232,24 @@ def recover_lost() -> int:
     return n
 
 
+def _eta(job: dict, elapsed: float, progress: float) -> int | None:
+    """剩余时间估算（秒），不是假进度：仅用真实已耗时 + 真实页数/阶段进度外推。
+
+    解析阶段优先按逐页速率估算；其余阶段按已完成进度线性外推。终态、
+    刚受理（无进度）或无可观测进度时返回 None，不编造数字。
+    """
+    if job.get("status") in TERMINAL or progress >= 100:
+        return None
+    done = job.get("pages_done") or 0
+    total = job.get("pages_total") or 0
+    if 0 < done < total and elapsed > 0:
+        rate = elapsed / done                      # 已观测到的每页耗时
+        return max(1, min(3600, round(rate * (total - done))))
+    if 5 <= progress < 100 and elapsed > 0:
+        return max(1, min(3600, round(elapsed * (100 - progress) / progress)))
+    return None
+
+
 def public(job: dict) -> dict:
     """给前端的安全视图：隐藏服务器路径与整篇解析结果细节。"""
     created = job.get("created_epoch") or _to_epoch(job.get("created_at"))
@@ -196,13 +258,21 @@ def public(job: dict) -> dict:
     progress = job.get("progress")
     if progress is None:
         progress = 100 if job.get("status") in TERMINAL else 0
+    stage_code = job.get("stage") or ""
+    try:
+        stage_index = STAGES.index(stage_code) + 1
+    except ValueError:
+        stage_index = 0
     return {
         "job_id": job["id"],
         "filename": job.get("filename"),
         "type": job.get("type", "upload"),
         "status": job["status"],
-        "stage": job.get("stage_label") or job.get("stage") or "",
-        "stage_code": job.get("stage") or "",
+        "stage": job.get("stage_label") or stage_label(stage_code),
+        "stage_code": stage_code,
+        "stage_index": stage_index,
+        "stage_total": len(STAGES),
+        "stages": list(STAGES),
         "progress": round(float(progress), 1),
         "pages_done": job.get("pages_done") or 0,
         "pages_total": job.get("pages_total") or 0,
@@ -212,7 +282,7 @@ def public(job: dict) -> dict:
         "duplicate": job.get("dup"),
         "version_diff": job.get("version_diff"),
         "elapsed": elapsed,
-        "eta_seconds": None,
+        "eta_seconds": _eta(job, elapsed, float(progress)),
         "created_at": job.get("created_at"),
         "finished_at": job.get("finished_at"),
         "attempts": job.get("attempts") or 0,

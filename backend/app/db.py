@@ -564,3 +564,6 @@ def decode_vector(value: Any) -> Any:
 # 中文字形判定：SQLite 用 GLOB，PG 用正则（range 由 ASCII 构造，避免源码字符类差异）
 _HAS_CJK_PG = "text ~ '[" + chr(0x4E00) + "-" + chr(0x9FFF) + "]'"
 HAS_CJK_SQL = _HAS_CJK_PG if IS_PG else "text GLOB '*[一-龥]*'"
+# 带 t. 表别名的版本：单条 SQL 里做 EXISTS 子查询时用，避免列名歧义
+_HAS_CJK_PG_T = "t.text ~ '[" + chr(0x4E00) + "-" + chr(0x9FFF) + "]'"
+HAS_CJK_SQL_T = _HAS_CJK_PG_T if IS_PG else "t.text GLOB '*[一-龥]*'"

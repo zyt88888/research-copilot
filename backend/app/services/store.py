@@ -13,8 +13,8 @@ from datetime import datetime, timezone
 
 import numpy as np
 
-from ..db import (HAS_CJK_SQL, IS_PG, decode_vector, encode_vector, execute,
-                  get_conn, loads, query)
+from ..db import (HAS_CJK_SQL, HAS_CJK_SQL_T, IS_PG, decode_vector,
+                  encode_vector, execute, get_conn, loads, query)
 from ..settings import EMBEDDING_DIM, RETRIEVE_TOP_K
 from ..utils import CJK, expand_greek, tokenize
 from . import llm
@@ -99,18 +99,26 @@ def graph_cache_put(version: int, data: dict) -> None:
 
 
 def save_paper(parsed: dict, path: str, paper_id: str,
-               overwrite_id: str | None = None) -> str:
-    """写入论文与分块；overwrite 时替换同一 id 的旧内容。"""
+               overwrite_id: str | None = None, on_phase=None) -> str:
+    """写入论文与分块；overwrite 时替换同一 id 的旧内容。
+
+    on_phase(stage) 可选回调：在「生成向量」「写入索引」两个真实动作开始前
+    上报，供上传任务显示细分阶段；不传时行为与原来完全一致。
+    """
     pid = overwrite_id or paper_id
     chunks = [c for c in parsed["chunks"]]
     keep = [c for c in chunks
             if c["kind"] in ("paragraph", "table", "ocr", "caption", "formula")
             and len(c["text"]) >= 20]
     texts = [c["text"] for c in keep]
+    if on_phase:
+        on_phase("embedding")
     vectors = embed_texts(texts) if texts else np.zeros((0, EMBEDDING_DIM), np.float32)
     if vectors.shape[1] != EMBEDDING_DIM:
         vectors = vectors[:, :EMBEDDING_DIM]
 
+    if on_phase:
+        on_phase("indexing")
     with get_conn() as conn:
         if overwrite_id:
             conn.execute("DELETE FROM chunks WHERE paper_id=?", (pid,))
@@ -243,9 +251,18 @@ def batch_delete_papers(ids: list[str]) -> list[dict]:
     return results
 
 
-def paper_meta(paper_id: str) -> dict | None:
+# 详情接口只取必要列：papers 主键索引命中，避免读取 path/content_hash/minhash
+# 等内部列与大字段（阶段 3 的 GET /api/papers/{id} ≤500ms 预算）。
+_DETAIL_COLUMNS = ("id,title,authors,year,venue,abstract,doi,arxiv_id,filename,"
+                   "num_pages,created_at,status,meta")
+
+
+def paper_meta(paper_id: str, columns: str | None = None) -> dict | None:
+    """主键查询论文元数据；columns 给定时只取指定列（详情页用）。"""
+    cols = columns or "*"
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM papers WHERE id=?", (paper_id,)).fetchone()
+        row = conn.execute(f"SELECT {cols} FROM papers WHERE id=?",
+                           (paper_id,)).fetchone()
     if not row:
         return None
     data = dict(row)
@@ -282,15 +299,19 @@ def resolve_pdf_path(meta: dict) -> str | None:
 
 
 def list_papers() -> list[dict]:
+    """单条 SQL 返回文库列表：译文标记用 EXISTS 相关子查询，不再二次查表。
+
+    阶段 3 前是「主表 + DISTINCT translations」两条 SQL，虽已避免 N+1，
+    但列表接口预算 ≤800ms 要求一次往返；同时只取必要列，不取 path/content_hash
+    等大字段（详情页按 id 单独取）。
+    """
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT id,title,authors,year,venue,arxiv_id,filename,num_pages,"
-            "created_at,status,meta FROM papers ORDER BY created_at DESC").fetchall()
-        # 一次查询所有已翻译的论文 id（避免 N+1）；只认真正的中文译文
-        tx = conn.execute(
-            "SELECT DISTINCT paper_id FROM translations"
-            f" WHERE lang='zh' AND {HAS_CJK_SQL} LIMIT 500")
-        translated = {r["paper_id"] for r in tx.fetchall()}
+            "SELECT p.id,p.title,p.authors,p.year,p.venue,p.arxiv_id,p.filename,"
+            "p.num_pages,p.created_at,p.status,p.meta,"
+            "EXISTS(SELECT 1 FROM translations t WHERE t.paper_id=p.id "
+            f"       AND t.lang='zh' AND {HAS_CJK_SQL_T}) AS has_translation "
+            "FROM papers p ORDER BY p.created_at DESC").fetchall()
     out = []
     for row in rows:
         data = dict(row)
@@ -299,9 +320,31 @@ def list_papers() -> list[dict]:
         data["page_flags"] = meta.get("page_flags", {})
         data["toc"] = meta.get("toc", [])
         data["is_scanned"] = bool(meta.get("page_flags"))
-        data["has_translation"] = data["id"] in translated
+        data["has_translation"] = bool(data.get("has_translation"))
         out.append(data)
     return out
+
+
+def library_stats() -> dict:
+    """单条聚合 SQL 统计文库规模，替代逐篇 `chunks_of()` 的 Python 循环。
+
+    阶段 3 前 `GET /api/papers/stats` 对每篇论文把全部 chunk 读进 Python
+    再计数（23 篇 × 全表扫描），还额外触发 `_load_index()` 构建 BM25 索引；
+    现在全部计数在数据库内用 COUNT/GROUP BY 完成，一次往返、零行读入内存。
+    """
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT "
+            "(SELECT COUNT(*) FROM papers) AS papers, "
+            "(SELECT COUNT(*) FROM chunks) AS chunks, "
+            "(SELECT COUNT(*) FROM refs) AS refs, "
+            "(SELECT COUNT(*) FROM translations) AS translations, "
+            "(SELECT COUNT(*) FROM chunks WHERE embedding IS NOT NULL) AS vectors, "
+            "(SELECT COUNT(*) FROM chunks WHERE kind='ocr') AS ocr_chunks, "
+            "(SELECT COUNT(*) FROM papers WHERE status='ready') AS ready_papers"
+        ).fetchone()
+    d = dict(row)
+    return {k: int(v or 0) for k, v in d.items()}
 
 
 def chunks_of(paper_id: str, kinds: tuple[str, ...] | None = None) -> list[dict]:

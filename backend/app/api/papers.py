@@ -1,6 +1,7 @@
 """论文 CRUD、解析触发、去重确认、版本比对。"""
 from __future__ import annotations
 
+import hashlib
 import html as html_lib
 import json
 import os
@@ -20,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from ..db import get_conn
-from ..settings import UPLOAD_DIR
+from ..settings import EMBEDDING_DIM, UPLOAD_DIR
 from ..services import (citation_quality, dedup, drill, figures, jobs, parse_worker,
                         pdf_parser, store)
 
@@ -91,12 +92,24 @@ def list_():
 
 @router.get("/stats")
 def stats():
-    papers = store.list_papers()
-    ids = [p["id"] for p in papers]
+    """单条聚合 SQL：不再逐篇 chunks_of() 全量读入 Python，也不触发 BM25 索引构建。
+
+    响应字段向后兼容（papers / chunks / index），另补 refs/translations/
+    ready_papers/ocr_chunks 便于前端与压测核对。
+    """
+    s = store.library_stats()
     return {
-        "papers": len(papers),
-        "chunks": sum(1 for pid in ids for _ in store.chunks_of(pid)),
-        "index": store.index_stats(),
+        "papers": s["papers"],
+        "chunks": s["chunks"],
+        "refs": s["refs"],
+        "translations": s["translations"],
+        "ready_papers": s["ready_papers"],
+        "ocr_chunks": s["ocr_chunks"],
+        "index": {
+            "chunks": s["chunks"],
+            "vectors": s["vectors"],
+            "dim": EMBEDDING_DIM,
+        },
     }
 
 
@@ -146,7 +159,8 @@ def fetch_arxiv(arxiv_id: str = Form(...), force: bool = Form(False)):
 
 @router.get("/{paper_id}")
 def get_paper(paper_id: str):
-    meta = store.paper_meta(paper_id)
+    # 只取必要列，主键索引命中；机构信息走缓存，避免每次重读 PDF 首页
+    meta = store.paper_meta(paper_id, columns=store._DETAIL_COLUMNS)
     if not meta:
         raise HTTPException(status_code=404, detail="paper not found")
     # 机构信息由首页文本按关键词保守抽取（扫描件用 OCR 文本），不编造
@@ -436,23 +450,53 @@ def _ingest_sync(save_path: Path, name: str, pid: str,
     }
 
 
+def _stage(job_id: str, code: str, **extra) -> None:
+    """统一上报阶段：进度取该阶段真实基准，不按时间伪造。"""
+    jobs.update(job_id, stage=code, stage_label=jobs.stage_label(code),
+                progress=jobs.STAGE_PROGRESS.get(code, 0), **extra)
+
+
+def _hash_pdf(path: str) -> str:
+    """hashing 阶段的真实动作：校验 PDF 头 + 计算文件 sha256。
+
+    非 PDF 文件在这里就带 INVALID_PDF 失败，不用等子进程解析后才知道。
+    """
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        head = f.read(1024)
+        digest.update(head)
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(block)
+    if b"%PDF" not in head:
+        raise ValueError("invalid pdf: 文件头不是 PDF")
+    return digest.hexdigest()
+
+
 def _run_job(job_id: str, claimed: dict | None = None) -> None:
-    """后台任务：解析放到子进程（隔离 GIL）→ 判重 → 落库，全程写 jobs 表。"""
+    """后台任务：解析放到子进程（隔离 GIL）→ 判重 → 落库，全程写 jobs 表。
+
+    阶段细分见 jobs.STAGES：每个 stage 都对应一次真实动作，解析期间的
+    页内进度由 parse_worker 逐页写出的 done/total 驱动，不按时间造假。
+    """
     job = claimed or jobs.get(job_id)
     if not job:
         return
     progress_file = str(Path(tempfile.gettempdir()) / f"rp_parse_{job_id}.json")
     stage_map = {
-        "ocr": ("parsing:ocr", "OCR 识别扫描页"),
-        "cached": ("parsing:text", "读取解析缓存"),
-        "layout": ("parsing:layout", "分析版式与字号"),
-        "text": ("parsing:text", "提取版式与章节"),
+        "ocr": "parsing:ocr",
+        "cached": "parsing:text",
+        "layout": "parsing:layout",
+        "text": "parsing:text",
     }
     try:
-        jobs.update(job_id, status="running", stage="parsing:layout",
-                    stage_label="准备解析", progress=8,
+        jobs.update(job_id, status="running", stage="hashing",
+                    stage_label=jobs.stage_label("hashing"),
+                    progress=jobs.STAGE_PROGRESS["hashing"],
                     heartbeat_at=jobs._now())
         _check_cancel(job_id)
+        jobs.update(job_id, file_sha256=_hash_pdf(job["save_path"]))
+
+        _stage(job_id, "parsing:layout", heartbeat_at=jobs._now())
         future = _parse_executor().submit(
             parse_worker.parse_to_progress_file,
             job["save_path"], job["filename"], progress_file)
@@ -468,8 +512,9 @@ def _run_job(job_id: str, claimed: dict | None = None) -> None:
                 try:
                     with open(progress_file, "r", encoding="utf-8") as f:
                         p = json.load(f)
-                    code, label = stage_map.get(p.get("kind"),
-                                                ("parsing:text", "解析中"))
+                    code = stage_map.get(p.get("kind"), "parsing:text")
+                    label = ("读取解析缓存" if p.get("kind") == "cached"
+                             else jobs.stage_label(code))
                     total = max(1, int(p.get("total") or 0))
                     done = int(p.get("done") or 0)
                     jobs.update(job_id, pages_done=done, pages_total=p.get("total", 0),
@@ -478,14 +523,18 @@ def _run_job(job_id: str, claimed: dict | None = None) -> None:
                 except Exception:
                     pass
         _check_cancel(job_id)
-        jobs.update(job_id, stage="dedup", stage_label="语义去重与版本比对",
-                    progress=84)
+        # 真实动作：统计解析结果里的表格/公式块，作为独立阶段上报
+        tables = sum(1 for c in (parsed.get("chunks") or [])
+                     if (c.get("kind") or "") in ("table", "formula"))
+        _stage(job_id, "parsing:tables", tables_count=tables)
+
+        _stage(job_id, "dedup")
         dup = dedup.find_duplicates(parsed)
         if dup:
             version_diff = dedup.version_diff(dup["paper_id"], parsed) \
                 if dup.get("same_arxiv_family") else None
             jobs.update(job_id, status="duplicate", stage="dedup",
-                        stage_label="检测到重复文献，等待确认", progress=100,
+                        stage_label=jobs.stage_label("duplicate"), progress=100,
                         error_code="DUPLICATE", finished_at=jobs._now(),
                         dup=dup, version_diff=version_diff,
                         result={"title": parsed.get("title"),
@@ -493,22 +542,25 @@ def _run_job(job_id: str, claimed: dict | None = None) -> None:
                                 "suggestion": dup.get("suggestion")})
             return
 
-        jobs.update(job_id, stage="indexing", stage_label="写入分块与向量索引",
-                    progress=92, heartbeat_at=jobs._now())
-        store.save_paper(parsed, job["save_path"], job["paper_id"])
+        # save_paper 在 embed_texts / 写库两个真实动作前回调，上报 embedding、indexing
+        store.save_paper(parsed, job["save_path"], job["paper_id"],
+                         on_phase=lambda code: _stage(job_id, code))
+        _stage(job_id, "enriching", heartbeat_at=jobs._now())
+        threading.Thread(target=_async_enrich, args=(job["paper_id"],),
+                         daemon=True).start()
         jobs.update(
-            job_id, status="done", stage="done", stage_label="已入库", progress=100,
+            job_id, status="done", stage="done",
+            stage_label=jobs.stage_label("done"), progress=100,
             finished_at=jobs._now(),
             result={"status": "ok", "paper_id": job["paper_id"],
                     "title": parsed["title"], "num_pages": parsed.get("num_pages"),
                     "refs_count": len(parsed.get("refs") or []),
                     "ocr_pages": parsed.get("ocr_pages", 0),
-                    "ocr_skipped": parsed.get("ocr_skipped", 0)})
-        threading.Thread(target=_async_enrich, args=(job["paper_id"],),
-                         daemon=True).start()
+                    "ocr_skipped": parsed.get("ocr_skipped", 0),
+                    "tables_count": tables})
     except _Canceled:
         jobs.update(job_id, status="canceled", stage="canceled",
-                    stage_label="已取消", error_code="CANCELED",
+                    stage_label=jobs.stage_label("canceled"), error_code="CANCELED",
                     error_message="用户取消了任务", finished_at=jobs._now())
         try:
             Path(job["save_path"]).unlink(missing_ok=True)
@@ -518,7 +570,8 @@ def _run_job(job_id: str, claimed: dict | None = None) -> None:
         detail = traceback.format_exc()
         traceback.print_exc()
         jobs.write_log(job_id, detail)
-        jobs.update(job_id, status="failed", stage="failed", stage_label="解析失败",
+        jobs.update(job_id, status="failed", stage="failed",
+                    stage_label=jobs.stage_label("failed"),
                     error_code=jobs.error_code_from(exc), error_message=str(exc),
                     message=str(exc) or exc.__class__.__name__,
                     log_path=f"/api/jobs/{job_id}/log", finished_at=jobs._now())
