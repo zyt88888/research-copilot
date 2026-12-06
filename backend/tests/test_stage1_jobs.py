@@ -33,12 +33,10 @@ def test_job_is_visible_to_another_worker(jobdb):
     jobs.update(jid, status="running", stage="parsing:text", progress=42,
                 stage_label="提取版式与章节", worker_id="worker-A")
 
-    conn = sqlite3.connect(jobdb / "app.db")
-    try:
-        row = conn.execute(
-            "SELECT status,stage,progress FROM jobs WHERE id=?", (jid,)).fetchone()
-    finally:
-        conn.close()
+    # 用独立连接读取（PG 模式走连接池，SQLite 模式新建连接），验证跨 worker 可见
+    rows = db.query("SELECT status,stage,progress FROM jobs WHERE id=?", (jid,))
+    assert len(rows) == 1
+    row = tuple(rows[0][k] for k in ("status", "stage", "progress"))
     assert row == ("running", "parsing:text", 42)
 
     view = jobs.public(jobs.get(jid))

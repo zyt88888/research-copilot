@@ -79,6 +79,25 @@ docker compose ps             # backend 应为 Up (healthy)
 > 中文 OCR 模型（PP-OCRv6 det + rec）已预下载并烘进后端镜像，**断网也能识别扫描件**，无需额外挂卷。
 > 启动后可通过 <http://localhost:8000/api/health> 检查后端状态，通过 <http://localhost:8000/docs> 查看接口文档。
 
+**PostgreSQL + pgvector（阶段 2）**：`docker compose up -d` 会同时启动 `db`（pgvector/pgvector:pg16，数据卷 `data/pg`），backend 通过 `DATABASE_URL` 连接。首次从旧 SQLite 库迁移：
+
+```bash
+# 1) 预演（只读，打印逐表计划）
+DATABASE_URL=postgresql://research:research@localhost:5432/research \
+  python backend/scripts/migrate_sqlite_to_pg.py
+
+# 2) 执行（自动备份 SQLite 到 data/backup/，逐表校验行数）
+DATABASE_URL=postgresql://research:research@localhost:5432/research \
+  python backend/scripts/migrate_sqlite_to_pg.py --run --truncate
+
+# 3) 验收（pgvector 版本、维度、HNSW、检索重合度、内存对比）
+DATABASE_URL=postgresql://research:research@localhost:5432/research \
+  python backend/scripts/verify_pg.py
+python backend/scripts/compare_retrieval.py   # PG SQL 路径 vs SQLite 内存路径 top10 重合
+```
+
+不设 `DATABASE_URL` 时后端自动回退 SQLite（本地无 Docker 也能跑、pytest 默认走此路径）。迁移前自动 `sqlite3 .backup`；回滚：停 backend → 删 `data/pg` → 恢复 `data/backup/app_pre_migration_*.db` 到 `data/app.db` → 取消 `DATABASE_URL`。迁移报告在 `data/reports/migration_YYYYMMDD.md`。
+
 ### 3.2 本地启动（不用 Docker）
 
 前置：Python 3.10、Node 18+。
@@ -110,7 +129,8 @@ Windows 可直接双击 `启动.bat` 与 `启动前端.bat`。
 | `LLM_API_KEY` | 留空则离线模式 | 空 |
 | `LLM_MODEL` | 模型名 | `deepseek-chat` |
 | `EMBEDDING_PROVIDER` | `hash`（零依赖）或 `http` | `hash` |
-| `DATA_DIR` / `DB_PATH` | 数据目录 / 数据库路径 | `./data` |
+| `DATA_DIR` / `DB_PATH` | 数据目录 / SQLite 数据库路径（回退模式） | `./data` |
+| `DATABASE_URL` | 设置后启用 PostgreSQL + pgvector；空则回退 SQLite | 空 |
 | `DUP_THRESHOLD` | 去重阈值 | `0.45` |
 | `RETRIEVE_TOP_K` | 检索条数 | `8` |
 | `OCR_ENABLED` / `OCR_LANG` | 扫描件 OCR | `1` / `ch` |
