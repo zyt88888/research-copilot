@@ -14,6 +14,7 @@ node_modules/
 .next/
 out/
 .turbo/
+*.tsbuildinfo
 
 # 运行期数据（演示库 app.db 与 uploads 随仓库提供，仅忽略临时文件）
 # PostgreSQL 数据目录 / 迁移前备份（阶段2）

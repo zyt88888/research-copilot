@@ -149,7 +149,10 @@ Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/health` | 健康检查，返回 `llm` / `embedding` 状态 |
-| GET | `/api/papers` | 论文列表 |
+| GET | `/api/health/deep` | 深度自检：DB / pgvector 版本 / 磁盘剩余 / OCR 可加载性 / 近 5 分钟 worker 心跳；单项失败独立记录，不整体 500 |
+| GET | `/api/papers` | 论文列表（单条 SQL，`EXISTS` 子查询判定中文译文） |
+| GET | `/api/papers/stats` | 单条聚合 SQL 统计 papers / chunks / refs / translations / vectors / ready_papers / ocr_chunks |
+| GET | `/api/papers/{id}` | 论文详情；主键索引命中，只取必要列 |
 | POST | `/api/papers/upload` | 上传 PDF：**202 受理**，返回 `job_id` + `status_url`；解析在后台进行，`sync=true` 时同步导入 |
 | POST | `/api/papers/batch-delete` | 批量删除论文（body `{ids:[]}`，单事务，返回逐条删除计数与失败原因） |
 | GET | `/api/papers/discover?source=arxiv\|s2\|both` | arXiv / Semantic Scholar 双源在线检索 |
@@ -157,8 +160,8 @@ Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/
 | DELETE | `/api/papers/{id}?missing=error\|ignore` | 删除论文及切片/引用/译文/封面/PDF；返回 `deleted_chunks` / `deleted_refs`，`ignore` 可幂等重删 |
 | DELETE | `/api/papers` | 清空文库（需前端两步确认） |
 | GET | `/api/jobs?limit=50&status=` | 后台任务列表（跨 worker 持久化） |
-| GET | `/api/jobs/{job_id}` | 任务进度：`status` / `stage` / `progress` / `error_code` / `eta_seconds` |
-| GET | `/api/jobs/{job_id}/events` | SSE 进度推送；不可用时前端自动降级退避轮询 |
+| GET | `/api/jobs/{job_id}` | 任务进度：`status` / `stage` / `stage_code` / `stage_index` / `stage_total` / `progress` / `error_code` / `eta_seconds` |
+| GET | `/api/jobs/{job_id}/events` | SSE 进度推送（含 `: keep-alive` 注释帧）；不可用时前端自动降级 1s→2s→3s 退避轮询 |
 | GET | `/api/jobs/{job_id}/log` | 失败任务的子进程 stderr 尾部（最多 200 行） |
 | DELETE | `/api/jobs/{job_id}?purge=false\|true` | 取消任务 / 清除任务记录并删除临时 PDF |
 | GET | `/api/papers/{id}/chunks` | 阅读器分页切片（含 bbox） |
@@ -341,6 +344,49 @@ PDF 路径按「原路径 → DATA_DIR 相对 → uploads 多模式回退」解�
 **arXiv 动态追踪**（`/track` 页）：从本地库标题/摘要提炼 3 组主题词 → arXiv 按投稿时间倒序检索 → 与库内每篇论文算词面覆盖 + 向量相似度（0.75/0.25）→ 给出可核实理由（最相近的库内论文、共同作者、开源仓库、投稿时间）→ 点赞/踩写入 `feedback` 表并按用户画像重排。
 演示库 23 篇实测：3 组主题、单次抓取 22 篇最新论文约 **18 s**；附带 GitHub 仓库的论文有 0.18 推荐加分，排在同等相关度论文之前。
 定时刷新默认 6 小时一次，用 SQLite 租约保证 2 个 uvicorn worker 同一时刻只有一个真正执行；断网时失败只记录 `track_runs`，不影响在线功能。
+
+## 6.8 阶段 3：任务细分、单条 SQL 与性能验收
+
+阶段 3 覆盖「后台任务细分 + 全站 10 秒可感知」中的任务模型、进度通道与接口预算，不含阶段 4 的 locust / Playwright / 浏览器兼容清单。
+
+**任务模型**：`backend/app/services/jobs.py` 定义 11 个真实阶段
+`uploaded → hashing → parsing:layout → parsing:text → parsing:ocr → parsing:tables → dedup → embedding → indexing → enriching → done`。
+`papers.py::_run_job()` 在哈希校验、逐页解析、表格统计、判重、`save_paper()` 的 `embedding`/`indexing` 回调、元数据补全等真实动作切换点上报；解析页内进度来自子进程写出的 `done/total`，`eta_seconds` 只按已观测页数速率或已用进度外推，终态与无可观测进度时返回 `null`，不伪造数字。多 worker 用 `FOR UPDATE SKIP LOCKED` 抢任务（阶段 1 已落库）。
+
+**进度通道**：`GET /api/jobs/{id}/events` 为 SSE 优先通道，含 `: keep-alive` 注释帧；`web/lib/http.ts::subscribeJobEvents()` 用 `fetch + ReadableStream` 解析，首页最多订阅 3 条活跃任务，连接失败降级为 1s→2s→3s 退避轮询，SSE 正常时保留 10s 低频兜底。封面改为 `IntersectionObserver` 视口懒加载（提前 200px），全局并发上限 4。
+
+**单条 SQL**：`store.list_papers()` 用 `EXISTS` 相关子查询在一条 SQL 里判定中文译文；`store.library_stats()` 用单条聚合 SQL 统计 7 项计数，不再逐篇 `chunks_of()` 或触发 BM25 索引构建；`GET /api/papers/{id}` 只取 `_DETAIL_COLUMNS` 必要列。`GET /api/health/deep` 逐项自检 DB、pgvector 版本、磁盘剩余、OCR 模块可加载性、近 5 分钟 worker 心跳，单项失败独立记录，不整体 500。
+
+**接口预算实测**（`backend/scripts/bench_stage3.py`，TestClient 打真实 ASGI 路由与真实数据库，预热 3 次后测 N 次；P95 单位 ms）：
+
+| 接口 | 预算 | SQLite P95 | PostgreSQL P95 | 结论 |
+|---|---:|---:|---:|:---:|
+| `GET /api/papers` | ≤ 800 | 96.46 | 180.59 | 达标 |
+| `GET /api/papers/stats` | ≤ 300 | 194.58 | 52.42 | 达标 |
+| `GET /api/papers/{id}` | ≤ 500 | 86.78 | 68.14 | 达标 |
+| `GET /api/health/deep` | — | 51.17 | 53.29 | 达标 |
+| `POST /api/chat` | ≤ 2000 | 333.33 | 331.59 | 达标 |
+| `POST /api/agent/run` | ≤ 1000 | 115.01 | 61.84 | 达标 |
+| `POST /api/papers/upload` | ≤ 3000 | 86.95 | 101.64 | 达标 |
+
+`stats` 由「逐篇读入 Python + `index_stats()`」改为单条聚合 SQL 后：SQLite 平均 746.99ms → 124.95ms（下降 83.3%），PostgreSQL 平均 2753.16ms → 34.04ms（下降 98.8%）。报告与机器可读结果见 `data/reports/stage3_perf_20261206_1749_sqlite.md`、`data/reports/stage3_perf_20261206_1750_pg.md` 及同名 `.json`。压测脚本会清理自造 job、临时 PDF 与 `/api/agent/run` 受理产生的未终态 `runs` 记录，不污染演示库。
+
+**验收命令与结果**：
+
+```bash
+cd backend
+python -m pytest -q                                   # SQLite：135 passed
+DATABASE_URL=postgresql://research:research@localhost:5432/research \
+  python -m pytest -q                               # PG：135 passed
+python scripts/bench_stage3.py                       # SQLite 预算报告
+DATABASE_URL=postgresql://research:research@localhost:5432/research \
+  python scripts/bench_stage3.py                    # PG 预算报告
+cd ../web
+npx tsc --noEmit                                     # 通过
+npm run build                                        # 11 个页面构建通过
+```
+
+新增 `backend/tests/test_stage3.py`（12 项）覆盖阶段常量、ETA、单条 SQL、`health/deep` 单项失败隔离、SSE 首帧与 `on_phase` 回调；演示库 23 篇论文 / 8527 chunks / 51 条 runs 在双后端均保持原状。阶段 4（locust 两轮压测、Playwright 三内核、浏览器兼容清单）未启动；按改造提示词第 9 节的分阶段交付约定，阶段 3 验收材料交付后停在当前状态，下一阶段在收到阶段 3 确认后开始。
 
 ---
 
