@@ -9,6 +9,10 @@ requests>=2.32
 python-dotenv>=1.0
 pytest>=8.3
 
+# PostgreSQL 16 + pgvector（阶段2）
+psycopg[binary,pool]>=3.2
+pgvector>=0.3
+
 # 可选依赖：OCR
 paddleocr>=2.7
 paddlepaddle>=2.6

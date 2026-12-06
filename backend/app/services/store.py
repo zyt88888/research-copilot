@@ -13,7 +13,8 @@ from datetime import datetime, timezone
 
 import numpy as np
 
-from ..db import execute, get_conn, loads, query
+from ..db import (HAS_CJK_SQL, IS_PG, decode_vector, encode_vector, execute,
+                  get_conn, loads, query)
 from ..settings import EMBEDDING_DIM, RETRIEVE_TOP_K
 from ..utils import CJK, expand_greek, tokenize
 from . import llm
@@ -136,7 +137,7 @@ def save_paper(parsed: dict, path: str, paper_id: str,
             "VALUES (?,?,?,?,?,?,?,?,?,?)",
             [(f"{pid}:{c['id']}", pid, c["page"], json.dumps(c["bbox"]),
              c.get("section"), c.get("level", 0), c["kind"], c["text"], c["seq"],
-             vectors[i].astype(np.float32).tobytes() if i < len(vectors) else None)
+             encode_vector(vectors[i]) if i < len(vectors) else None)
              for i, c in enumerate(keep)])
         refs = parsed.get("refs") or []
         conn.executemany(
@@ -288,7 +289,7 @@ def list_papers() -> list[dict]:
         # 一次查询所有已翻译的论文 id（避免 N+1）；只认真正的中文译文
         tx = conn.execute(
             "SELECT DISTINCT paper_id FROM translations"
-            " WHERE lang='zh' AND text GLOB '*[一-龥]*' LIMIT 500")
+            f" WHERE lang='zh' AND {HAS_CJK_SQL} LIMIT 500")
         translated = {r["paper_id"] for r in tx.fetchall()}
     out = []
     for row in rows:
@@ -363,27 +364,40 @@ class BM25:
 
 
 def _load_index():
+    """加载 BM25 索引与块元信息。
+
+    PG 模式：不拉 embedding（向量检索改走 SQL + HNSW），内存占用显著下降；
+    SQLite 模式：保留原逻辑，embedding 仍在内存，供 _cosine 使用。
+    """
     global _cache
     with _index_lock:
         with get_conn() as conn:
-            max_rowid = conn.execute(
-                "SELECT COALESCE(MAX(rowid),0) FROM chunks").fetchone()[0]
-            count = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-        key = (count, max_rowid)
-        if _cache.get("key") == key and _cache.get("vectors") is not None:
+            # rowid 在 PG 不存在，统一用 COUNT + MAX(seq) 作为失效判据
+            row = conn.execute(
+                "SELECT COUNT(*) AS n, COALESCE(MAX(seq),0) AS m FROM chunks").fetchone()
+            count, max_seq = row["n"], row["m"]
+        key = (count, max_seq)
+        if _cache.get("key") == key and _cache.get("bm25") is not None:
             return _cache
+
+        cols = "id,paper_id,page,bbox,section,kind,text,seq" if IS_PG else \
+               "id,paper_id,page,bbox,section,kind,text,embedding,seq"
         with get_conn() as conn:
-            rows = conn.execute(
-                "SELECT id,paper_id,page,bbox,section,kind,text,embedding,seq "
-                "FROM chunks ORDER BY seq").fetchall()
+            rows = conn.execute(f"SELECT {cols} FROM chunks ORDER BY seq").fetchall()
+
         meta, vectors, docs = [], [], []
         for row in rows:
             d = dict(row)
             vec = d.pop("embedding", None)
+            if IS_PG:
+                # PG 模式不加载向量，meta 顺序即检索对齐依据（id 稳定）
+                meta.append(d)
+                docs.append(tokenize(d["text"]))
+                continue
             if vec is None:
                 continue
             try:
-                arr = np.frombuffer(vec, dtype=np.float32)
+                arr = decode_vector(vec)
             except ValueError:
                 continue
             if arr.size != EMBEDDING_DIM:
@@ -410,6 +424,33 @@ def _cosine(query_vec: np.ndarray, matrix: np.ndarray) -> np.ndarray:
     return matrix @ query_vec
 
 
+def _dense_scores(query_vec: np.ndarray, meta: list[dict]) -> np.ndarray:
+    """按 meta 顺序返回稠密相似度。
+
+    PG：SQL + HNSW 计算 `1 - (embedding <=> vec)`，只取存在的向量行，再按 id 对齐；
+    SQLite：沿用加载好的内存矩阵做点积。
+    """
+    if not IS_PG:
+        matrix = _cache.get("vectors")
+        if matrix is None:
+            matrix = np.zeros((0, EMBEDDING_DIM))
+        return _cosine(query_vec, matrix)
+    if not meta:
+        return np.zeros(0)
+    vec = np.asarray(query_vec, dtype=np.float32)
+    if vec.size != EMBEDDING_DIM:
+        fixed = np.zeros(EMBEDDING_DIM, dtype=np.float32)
+        fixed[:min(EMBEDDING_DIM, vec.size)] = vec[:EMBEDDING_DIM]
+        vec = fixed
+    literal = "[" + ",".join(f"{float(x):.9g}" for x in vec.tolist()) + "]"
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, 1 - (embedding <=> %s::vector) AS score "
+            "FROM chunks WHERE embedding IS NOT NULL", (literal,)).fetchall()
+    scores = {r["id"]: float(r["score"]) for r in rows}
+    return np.asarray([scores.get(m["id"], 0.0) for m in meta], dtype=np.float64)
+
+
 def hybrid_search(query: str, paper_ids: list[str] | None = None,
                   top_k: int = RETRIEVE_TOP_K, per_paper: int | None = None) -> list[dict]:
     """BM25 稀疏 + Dense 稠密，RRF 融合；返回带页码/bbox 的证据块。
@@ -426,8 +467,8 @@ def hybrid_search(query: str, paper_ids: list[str] | None = None,
     rewrite = rewrite_query(query)
     base = " ".join(x for x in (query, greek) if x)
     bm25 = index["bm25"].score(tokenize(base))
-    dense = _cosine(embed_query(" ".join(x for x in (base, rewrite) if x)),
-                    index["vectors"])
+    dense = _dense_scores(embed_query(" ".join(x for x in (base, rewrite) if x)),
+                          meta)
     bm25_norm = bm25 / (bm25.max() or 1)
     dense_norm = dense / (dense.max() or 1)
     rrf = 1 / (60 + _rank(bm25)) + 1 / (60 + _rank(dense))
@@ -503,8 +544,17 @@ def _load_section_index() -> dict:
         sec = m.get("section") or f"pages {(int(m['page']) - 1) // 10 * 10 + 1}-" \
                                    f"{(int(m['page']) - 1) // 10 * 10 + 10}"
         groups.setdefault((m["paper_id"], sec), []).append(i)
+    if IS_PG:
+        # PG 模式：按需取向量（仅分层检索触发），按 id 对齐到 meta 顺序
+        with get_conn() as conn:
+            vrows = conn.execute(
+                "SELECT id, embedding FROM chunks WHERE embedding IS NOT NULL").fetchall()
+        by_id = {r["id"]: decode_vector(r["embedding"]) for r in vrows}
+        V = np.asarray([by_id.get(m["id"], np.zeros(EMBEDDING_DIM, np.float32))
+                        for m in index["meta"]], dtype=np.float32)
+    else:
+        V = index["vectors"]
     meta, vecs, docs = [], [], []
-    V = index["vectors"]
     for (pid, sec), idxs in groups.items():
         v = V[idxs].mean(axis=0)
         norm = float(np.linalg.norm(v)) or 1.0
@@ -562,7 +612,7 @@ def hierarchical_search(query: str, paper_ids: list[str] | None = None,
     # 第二层：只在命中章节内做块级排序
     picked_arr = np.array(sorted(set(picked)))
     bm = index["bm25"].score(tokenize(base))[picked_arr]
-    dn = _cosine(qv, index["vectors"])[picked_arr]
+    dn = _dense_scores(qv, index["meta"])[picked_arr]
     sub_comb = 1 / (60 + _rank(bm)) + 1 / (60 + _rank(dn))
     hier: list[dict] = []
     sec_count: Counter = Counter()
@@ -602,9 +652,16 @@ def hierarchical_search(query: str, paper_ids: list[str] | None = None,
 
 def index_stats() -> dict:
     index = _load_index()
+    if IS_PG:
+        with get_conn() as conn:
+            nv = conn.execute(
+                "SELECT COUNT(*) AS n FROM chunks WHERE embedding IS NOT NULL").fetchone()["n"]
+        vectors = int(nv)
+    else:
+        vectors = int(index["vectors"].shape[0]) if index["vectors"] is not None else 0
     return {
         "chunks": len(index["meta"]),
-        "vectors": int(index["vectors"].shape[0]) if index["vectors"] is not None else 0,
+        "vectors": vectors,
         "dim": EMBEDDING_DIM,
     }
 
@@ -659,9 +716,8 @@ def _mark_enrich_failed(paper_id: str, reason: str) -> None:
         row = conn.execute("SELECT meta FROM papers WHERE id=?", (paper_id,)).fetchone()
         if not row:
             return
-        try:
-            old = json.loads(row["meta"] or "{}")
-        except (TypeError, json.JSONDecodeError):
+        old = loads(row["meta"], {})
+        if not isinstance(old, dict):
             old = {}
         old["enriched"] = False
         old["enriched_reason"] = reason[:200]

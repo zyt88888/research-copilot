@@ -4,6 +4,25 @@
 # ============================================================
 
 services:
+  # ---- PostgreSQL 16 + pgvector ----
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: research-copilot-db
+    environment:
+      POSTGRES_DB: research
+      POSTGRES_USER: research
+      POSTGRES_PASSWORD: research
+    volumes:
+      - ./data/pg:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U research -d research"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
   # ---- 后端 FastAPI ----
   backend:
     build:
@@ -21,12 +40,17 @@ services:
         required: true
       - path: backend/.env
         required: false
+    depends_on:
+      db:
+        condition: service_healthy
     environment:
       - PYTHONUTF8=1
       - PYTHONUNBUFFERED=1
       # 显式固定容器内数据目录，与宿主机挂载路径保持一致。
       - DATA_DIR=/app/data
       - DB_PATH=/app/data/app.db
+      # 设置 DATABASE_URL 即启用 PG + pgvector；注释掉则回退 SQLite（本地无 Docker 时）
+      - DATABASE_URL=postgresql://research:research@db:5432/research
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]

@@ -111,16 +111,18 @@ def claim(worker_id: str, job_type: str = "upload") -> dict | None:
     """原子领取一个任务；优先新任务，其次接管心跳超时的任务（最多重试 1 次）。"""
     cutoff = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat(timespec="seconds")
     with db.get_conn() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+        if not db.IS_PG:
+            conn.execute("BEGIN IMMEDIATE")  # SQLite 写锁；PG 用 FOR UPDATE SKIP LOCKED
+        lock = " FOR UPDATE SKIP LOCKED" if db.IS_PG else ""
         row = conn.execute(
-            "SELECT * FROM jobs WHERE type=? AND status='queued' "
-            "ORDER BY created_at, id LIMIT 1", (job_type,)).fetchone()
+            f"SELECT * FROM jobs WHERE type=? AND status='queued' "
+            f"ORDER BY created_at, id LIMIT 1{lock}", (job_type,)).fetchone()
         recovered = False
         if not row:
             row = conn.execute(
-                "SELECT * FROM jobs WHERE type=? AND status IN ('running','parsing') "
-                "AND (heartbeat_at IS NULL OR heartbeat_at < ?) AND attempts < 2 "
-                "ORDER BY created_at, id LIMIT 1", (job_type, cutoff)).fetchone()
+                f"SELECT * FROM jobs WHERE type=? AND status IN ('running','parsing') "
+                f"AND (heartbeat_at IS NULL OR heartbeat_at < ?) AND attempts < 2 "
+                f"ORDER BY created_at, id LIMIT 1{lock}", (job_type, cutoff)).fetchone()
             recovered = row is not None
         if not row:
             return None

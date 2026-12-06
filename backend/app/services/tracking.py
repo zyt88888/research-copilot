@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import requests
 
-from ..db import execute, get_conn, query
+from ..db import decode_vector, encode_vector, execute, get_conn, loads, query
 from . import arxiv, embeddings, ingest, store
 from ..utils import keyword_overlap, norm_ws
 
@@ -366,7 +366,7 @@ def refresh(queries: list[str] | None = None, limit_per_query: int | None = None
                 "relevance": round(rel, 4),
                 "reasons": reasons,
                 "topics": h.get("_topic") or [],
-                "embedding": vectors[i].astype(np.float32).tobytes(),
+                "embedding": encode_vector(vectors[i]),
                 "fetched_at": _now(),
             }
             existed = query("SELECT 1 FROM arxiv_tracks WHERE id=?", (bid,))
@@ -427,7 +427,7 @@ def _vec(blob) -> np.ndarray | None:
     if not blob:
         return None
     try:
-        v = np.frombuffer(blob, dtype=np.float32)
+        v = decode_vector(blob)
     except ValueError:
         return None
     n = float(np.linalg.norm(v))
@@ -445,7 +445,9 @@ def list_tracks(user_id: str = "default", limit: int = 30) -> dict:
     mine = _votes(user_id)
     totals = {r["target_id"]: {"likes": r["likes"], "dislikes": r["dislikes"]}
               for r in query(
-                  "SELECT target_id, SUM(vote=1) AS likes, SUM(vote=-1) AS dislikes "
+                  "SELECT target_id, "
+                  "SUM(CASE WHEN vote=1 THEN 1 ELSE 0 END) AS likes, "
+                  "SUM(CASE WHEN vote=-1 THEN 1 ELSE 0 END) AS dislikes "
                   "FROM feedback WHERE target_type='track' GROUP BY target_id")}
 
     liked_vecs, disliked_vecs = [], []
@@ -491,8 +493,8 @@ def list_tracks(user_id: str = "default", limit: int = 30) -> dict:
             "relevance": round(relevance, 3),
             "score": round(final, 3),
             "rank": round(rank, 4),
-            "reasons": json.loads(r["reasons"] or "[]"),
-            "topics": json.loads(r["topics"] or "[]"),
+            "reasons": loads(r["reasons"], []),
+            "topics": loads(r["topics"], []),
             "status": r["status"],
             "paper_id": r["paper_id"],
             "fetched_at": r["fetched_at"],

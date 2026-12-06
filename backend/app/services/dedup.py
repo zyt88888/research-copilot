@@ -11,7 +11,7 @@ import json
 import re
 from difflib import SequenceMatcher
 
-from ..db import get_conn
+from ..db import get_conn, loads
 from ..settings import DUP_THRESHOLD, REF_MATCH_THRESHOLD
 from ..utils import keyword_overlap, norm_ws, signature_similarity, snippet
 
@@ -122,10 +122,8 @@ def _toc_from_meta(meta_str: str | None) -> list[str]:
     """从 papers.meta JSON 里的 toc 字段提取章节标题列表。"""
     if not meta_str:
         return []
-    try:
-        import json
-        meta = json.loads(meta_str)
-    except (TypeError, json.JSONDecodeError):
+    meta = loads(meta_str, {})
+    if not isinstance(meta, dict):
         return []
     toc = meta.get("toc") or []
     out = []
