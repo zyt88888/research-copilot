@@ -1,5 +1,7 @@
 "use client";
 import { apiBase } from "../../lib/apiBase";
+import { apiFetch, errorMessage } from "../../lib/http";
+import ConfirmDanger from "../../components/ConfirmDanger";
 import { useEffect, useState } from "react";
 import { Empty, ErrorState, Skeleton } from "../../components/State";
 
@@ -32,6 +34,22 @@ export default function TrackPage() {
   const [msgBad, setMsgBad] = useState(false);
   const [filter, setFilter] = useState<"all" | "code" | "liked">("all");
   const [personalized, setPersonalized] = useState(false);
+  const [delTarget, setDelTarget] = useState<Track | null>(null);
+  const [clearOpen, setClearOpen] = useState(false);
+  const [delStep, setDelStep] = useState<0 | 1 | 2>(0);
+  const [deleting, setDeleting] = useState(false);
+  const [delErr, setDelErr] = useState<string | null>(null);
+
+  async function performDelete() {
+    setDeleting(true); setDelErr(null);
+    try {
+      const url = delTarget ? `/api/tracking/${delTarget.id}` : "/api/tracking";
+      await apiFetch(url, { method: "DELETE" });
+      setDelTarget(null); setClearOpen(false); setDelStep(0);
+      await load(userId, true);
+    } catch (e) { setDelErr(errorMessage(e)); }
+    finally { setDeleting(false); }
+  }
 
   useEffect(() => {
     const saved = typeof window !== "undefined" ? localStorage.getItem(USER_KEY) : null;
@@ -130,9 +148,14 @@ export default function TrackPage() {
               定期抓取 arXiv 最新论文，按本地文献库计算相关度；附带开源代码的论文优先展示。
             </div>
           </div>
-          <button className="btn" disabled={busy === "refresh"} onClick={refreshNow}>
-            {busy === "refresh" ? "抓取中…" : "🔄 立即追踪最新论文"}
-          </button>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+            <button className="btn ghost" disabled={deleting || !items.length}
+              onClick={() => { setDelErr(null); setClearOpen(true); setDelStep(1); }}
+              style={{ color: "#dc2626", borderColor: "#fecaca" }}>清空追踪</button>
+            <button className="btn" disabled={busy === "refresh"} onClick={refreshNow}>
+              {busy === "refresh" ? "抓取中…" : "🔄 立即追踪最新论文"}
+            </button>
+          </div>
         </div>
 
         <div className="row" style={{ marginTop: 14, gap: 10, flexWrap: "wrap" }}>
@@ -266,12 +289,38 @@ export default function TrackPage() {
                     <a className="btn ghost" style={{ padding: "2px 10px", fontSize: 12 }}
                       href={`/reader?id=${t.paper_id}`}>阅读 →</a>
                   )}
+                  <button className="btn ghost" title="删除这条追踪"
+                    style={{ padding: "2px 10px", fontSize: 12, color: "#dc2626",
+                      borderColor: "#fecaca", whiteSpace: "nowrap" }}
+                    onClick={() => { setDelErr(null); setDelTarget(t); setClearOpen(false); setDelStep(1); }}>
+                    删除
+                  </button>
                 </div>
               </article>
             ))}
           </div>
         )}
       </section>
+
+      {delStep === 1 && (
+        <ConfirmDanger title={clearOpen ? "清空全部追踪？" : "删除这条追踪？"}
+          confirmLabel="继续" busy={deleting} err={delErr}
+          detail={clearOpen ? `将清空 ${items.length} 条追踪记录及点赞/踩反馈。`
+            : <>即将删除：<strong>{delTarget?.title || delTarget?.arxiv_id}</strong>
+              <div>删除后不再出现在推荐列表；不影响已入库论文。</div></>}
+          onCancel={() => { setDelStep(0); setDelTarget(null); setClearOpen(false); setDelErr(null); }}
+          onConfirm={() => { setDelErr(null); setDelStep(2); }} />
+      )}
+      {delStep === 2 && (
+        <ConfirmDanger title="最后确认"
+          confirmLabel={clearOpen ? "确认清空" : "确认删除"}
+          requireText={clearOpen ? "清空" : ((delTarget?.title || "").length >= 6
+            ? (delTarget?.title || "").slice(0, 6) : (delTarget?.id || "").slice(-6))}
+          busy={deleting} err={delErr}
+          detail="这是第二步确认，请输入上方文字后按钮才会点亮。"
+          onCancel={() => { setDelStep(0); setDelTarget(null); setClearOpen(false); setDelErr(null); }}
+          onConfirm={performDelete} />
+      )}
     </div>
   );
 }

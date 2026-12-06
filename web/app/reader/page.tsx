@@ -1,5 +1,6 @@
 ﻿"use client";
 import { apiBase } from "../../lib/apiBase";
+import { apiFetch, errorMessage } from "../../lib/http";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Empty, ErrorState, Skeleton, SkeletonCard } from "../../components/State";
@@ -329,11 +330,11 @@ function Inner() {
       const j = await r.json();
       if (!r.ok) throw new Error(j.detail || `下钻失败（HTTP ${r.status}）`);
       if (!j.job_id) { setDrillMsg(j.message || "没有符合条件的参考文献"); return; }
+      // 最多等 8 秒；仍在跑就给明确提示，不无限转圈
       let last: any = null;
-      for (let i = 0; i < 600; i++) {
+      for (let i = 0; i < 8; i++) {
         await new Promise(res => setTimeout(res, 1000));
-        const jr = await fetch(`${apiBase()}/api/papers/drill-jobs/${j.job_id}`);
-        if (!jr.ok) throw new Error(`进度查询失败（HTTP ${jr.status}）`);
+        const jr = await apiFetch(`/api/papers/drill-jobs/${j.job_id}`);
         last = await jr.json();
         setDrillJob(last);
         if (last.status !== "running") break;
@@ -342,11 +343,20 @@ function Inner() {
         const ok = (last.items || []).filter((x: any) => x.status === "ok").length;
         setDrillMsg(`${last.stage}${ok ? `（新入库 ${ok} 篇）` : ""}`);
       } else if (last) {
-        setDrillMsg("下钻仍在后台进行，稍后回到文库刷新即可");
+        setDrillMsg("下钻仍在后台进行，可稍后回来查看，也可点「取消下钻」停止");
       }
     } catch (e) {
       setDrillMsg(e instanceof Error ? e.message : String(e));
     } finally { setDrillBusy(false); }
+  }
+
+  async function cancelDrill() {
+    if (!drillJob?.job_id) return;
+    try {
+      await apiFetch(`/api/papers/drill-jobs/${drillJob.job_id}`, { method: "DELETE" });
+      setDrillJob({ ...drillJob, status: "canceled", stage: "已取消" });
+      setDrillMsg("已取消下钻任务");
+    } catch (e) { setDrillMsg(errorMessage(e)); }
   }
 
   if (!pid) return (
@@ -695,10 +705,18 @@ function Inner() {
             {drillJob && (
               <div style={{ marginTop: 10, padding: 10, border: "1px solid var(--line)",
                 borderRadius: 8 }}>
-                <div style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
-                  {drillJob.status === "running"
-                    ? `${drillJob.stage} · ${drillJob.done}/${drillJob.total}`
-                    : drillJob.stage}
+                <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                  <div style={{ fontSize: 12.5, color: "var(--ink-2)" }}>
+                    {drillJob.status === "running"
+                      ? `${drillJob.stage} · ${drillJob.done}/${drillJob.total}`
+                      : drillJob.stage}
+                  </div>
+                  {drillJob.status === "running" && (
+                    <button className="btn ghost" style={{ padding: "2px 8px", fontSize: 12,
+                      color: "#dc2626", borderColor: "#fecaca" }} onClick={cancelDrill}>
+                      取消下钻
+                    </button>
+                  )}
                 </div>
                 {(drillJob.items || []).map((it: any) => (
                   <div key={it.ref_id ?? it.index} style={{ fontSize: 12, marginTop: 4 }}>

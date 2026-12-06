@@ -1,5 +1,7 @@
 ﻿"use client";
 import { apiBase } from "../../lib/apiBase";
+import { apiFetch, errorMessage } from "../../lib/http";
+import ConfirmDanger from "../../components/ConfirmDanger";
 import { useEffect, useState } from "react";
 import { Empty, ErrorState, Skeleton } from "../../components/State";
 
@@ -216,6 +218,11 @@ function HistoryPanel() {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [delId, setDelId] = useState<string | null>(null);
+  const [clearAll, setClearAll] = useState(false);
+  const [delStep, setDelStep] = useState<0 | 1 | 2>(0);
+  const [deleting, setDeleting] = useState(false);
+  const [delErr, setDelErr] = useState<string | null>(null);
 
   useEffect(() => {
     setRuns(null); setErr(null);
@@ -237,11 +244,16 @@ function HistoryPanel() {
       .finally(() => setLoadingDetail(false));
   }, [selectedId]);
 
-  async function delRun(id: string) {
-    if (!confirm("确认删除这条执行记录？")) return;
-    await fetch(`${apiBase()}/api/agent/runs/${id}`, { method: "DELETE" });
-    if (selectedId === id) setSelectedId(null);
-    setRefreshKey(k => k + 1);
+  async function performDelete() {
+    setDeleting(true); setDelErr(null);
+    try {
+      await apiFetch(clearAll ? "/api/agent/runs" : `/api/agent/runs/${delId}`,
+        { method: "DELETE" });
+      if (!clearAll && selectedId === delId) setSelectedId(null);
+      setDelStep(0); setDelId(null); setClearAll(false);
+      setRefreshKey(k => k + 1);
+    } catch (e) { setDelErr(errorMessage(e)); }
+    finally { setDeleting(false); }
   }
 
   if (err) return <ErrorState title="历史加载失败" message={err} />;
@@ -258,7 +270,12 @@ function HistoryPanel() {
       <section className="card">
         <div className="row" style={{ justifyContent: "space-between" }}>
           <h3 style={{ margin: 0 }}>📜 最近 {runs.length} 次执行</h3>
-          <button className="btn ghost" onClick={() => setRefreshKey(k => k + 1)}>↻ 刷新</button>
+          <div className="row" style={{ gap: 8 }}>
+            <button className="btn ghost" disabled={deleting || !runs.length}
+              onClick={() => { setDelErr(null); setClearAll(true); setDelId(null); setDelStep(1); }}
+              style={{ color: "#dc2626", borderColor: "#fecaca" }}>清空全部</button>
+            <button className="btn ghost" onClick={() => setRefreshKey(k => k + 1)}>↻ 刷新</button>
+          </div>
         </div>
         <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
           {runs.map(r => (
@@ -285,7 +302,8 @@ function HistoryPanel() {
                   {r.finished_at && new Date(r.finished_at).toLocaleString()}
                   <button className="btn ghost"
                     style={{ padding: "0 6px", fontSize: 11 }}
-                    onClick={(e) => { e.stopPropagation(); delRun(r.id); }}>🗑</button>
+                    onClick={(e) => { e.stopPropagation(); setDelErr(null); setClearAll(false);
+                      setDelId(r.id); setDelStep(1); }}>删除</button>
                 </div>
               </div>
             </div>
@@ -317,6 +335,25 @@ function HistoryPanel() {
             </div>
           )}
         </section>
+      )}
+
+      {delStep === 1 && (
+        <ConfirmDanger title={clearAll ? "清空全部执行历史？" : "删除这条执行记录？"}
+          confirmLabel="继续" busy={deleting} err={delErr}
+          detail={clearAll ? `将删除全部 ${runs?.length || 0} 条 Agent 执行历史。`
+            : <>即将删除执行记录：<strong>{delId}</strong>
+              <div>不影响已入库论文与任务。</div></>}
+          onCancel={() => { setDelStep(0); setDelId(null); setClearAll(false); setDelErr(null); }}
+          onConfirm={() => { setDelErr(null); setDelStep(2); }} />
+      )}
+      {delStep === 2 && (
+        <ConfirmDanger title="最后确认"
+          confirmLabel={clearAll ? "确认清空" : "确认删除"}
+          requireText={clearAll ? "清空" : (delId || "").slice(-6)}
+          busy={deleting} err={delErr}
+          detail="这是第二步确认，请输入上方文字后按钮才会点亮。"
+          onCancel={() => { setDelStep(0); setDelId(null); setClearAll(false); setDelErr(null); }}
+          onConfirm={performDelete} />
       )}
     </>
   );

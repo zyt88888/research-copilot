@@ -1,6 +1,8 @@
 ﻿"use client";
 import { apiBase } from "../lib/apiBase";
-import { useEffect, useState, useRef, type ReactNode } from "react";
+import { apiFetch, apiJson, errorMessage, errorAdvice } from "../lib/http";
+import ConfirmDanger from "../components/ConfirmDanger";
+import { useEffect, useState, useRef } from "react";
 import { Empty, ErrorState, Skeleton } from "../components/State";
 
 type Paper = {
@@ -16,9 +18,8 @@ const coverCache = new Map<string, string>();
 const coverPending = new Map<string, Promise<string | null>>();
 
 async function listPapers(): Promise<Paper[]> {
-  const r = await fetch(`${apiBase()}/api/papers`);
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return (await r.json()).papers || [];
+  const j = await apiJson<{ papers: Paper[] }>("/api/papers");
+  return j.papers || [];
 }
 
 async function loadCover(paperId: string): Promise<string | null> {
@@ -26,7 +27,7 @@ async function loadCover(paperId: string): Promise<string | null> {
   if (coverPending.has(paperId)) return coverPending.get(paperId)!;
   const p = (async () => {
     try {
-      const r = await fetch(`${apiBase()}/api/thumbnails/${paperId}`, { cache: "force-cache" });
+      const r = await apiFetch(`/api/thumbnails/${paperId}`, { cache: "force-cache" });
       if (!r.ok) return null;
       const j = await r.json();
       const url = j.image_url ? `${apiBase()}${j.image_url}` : null;
@@ -39,7 +40,10 @@ async function loadCover(paperId: string): Promise<string | null> {
 }
 
 /** 单篇论文卡片：独立 Hook 懒加载封面。 */
-function PaperCard({ p, onDelete }: { p: Paper; onDelete?: (p: Paper) => void }) {
+function PaperCard({ p, onDelete, selected, onToggle }: {
+  p: Paper; onDelete?: (p: Paper) => void;
+  selected?: boolean; onToggle?: (id: string) => void;
+}) {
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [coverLoading, setCoverLoading] = useState(true);
   const [coverFailed, setCoverFailed] = useState(false);
@@ -72,7 +76,16 @@ function PaperCard({ p, onDelete }: { p: Paper; onDelete?: (p: Paper) => void })
   })();
 
   return (
-    <article key={p.id} className="paper" data-scanned={scanned}>
+    <article key={p.id} className="paper" data-scanned={scanned}
+      style={{ position: "relative" }}>
+      {onToggle && (
+        <label title="选中以批量删除"
+          style={{ position: "absolute", top: 8, left: 8, zIndex: 2,
+            background: "rgba(255,255,255,.92)", borderRadius: 6, padding: "2px 4px" }}>
+          <input type="checkbox" checked={!!selected} onChange={() => onToggle(p.id)}
+            aria-label={`选中 ${p.title || p.id}`} />
+        </label>
+      )}
       {/* 封面 */}
       <div className="cover">
         {coverLoading && <div className="cover-sk" />}
@@ -115,8 +128,9 @@ function PaperCard({ p, onDelete }: { p: Paper; onDelete?: (p: Paper) => void })
             <button className="btn ghost" title="从文库删除这篇论文"
               aria-label={`删除 ${p.title || p.id}`}
               onClick={() => onDelete(p)}
-              style={{ flex: "0 0 auto", padding: "4px 10px", color: "#dc2626", borderColor: "#fecaca" }}>
-              🗑
+              style={{ flex: "0 0 auto", padding: "4px 10px", color: "#dc2626",
+                borderColor: "#fecaca", whiteSpace: "nowrap" }}>
+              删除
             </button>
           )}
         </div>
@@ -131,9 +145,18 @@ export default function LibraryPage() {
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [batchMsg, setBatchMsg] = useState<string | null>(null);
-  const [job, setJob] = useState<any>(null);
+  const [jobs, setJobs] = useState<any[]>([]);       // 顶部「处理中」任务条
+  const [jobsMin, setJobsMin] = useState(false);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [toast, setToast] = useState<string | null>(null);
   const [uploadErr, setUploadErr] = useState<string | null>(null);
   const [uploadDone, setUploadDone] = useState<string | null>(null);  // 完成提示
+  // 派生缓存清理：两步确认，translate/figure/thumb 三类
+  const [cacheKind, setCacheKind] = useState<"figures" | "translations" | "thumbnails" | null>(null);
+  const [cacheStep, setCacheStep] = useState<0 | 1 | 2>(0);
+  const [cacheBusy, setCacheBusy] = useState(false);
+  const [cacheErr, setCacheErr] = useState<string | null>(null);
+  const [cacheMsg, setCacheMsg] = useState<string | null>(null);
   const [dup, setDup] = useState<any>(null);
   const [diff, setDiff] = useState<any>(null);
   const [drag, setDrag] = useState(false);
@@ -227,110 +250,144 @@ export default function LibraryPage() {
 
   useEffect(() => { refresh(); }, []);
 
-  // 删除：单篇 / 清空，均需二次确认
+  // 删除：单篇 / 批量 / 清空，均需「两个独立交互」确认
   const [delTarget, setDelTarget] = useState<Paper | null>(null);
-  const [clearOpen, setClearOpen] = useState(false);
+  const [delIds, setDelIds] = useState<string[] | null>(null);
+  const [clearAll, setClearAll] = useState(false);
+  const [delStep, setDelStep] = useState<0 | 1 | 2>(0);
   const [deleting, setDeleting] = useState(false);
   const [delErr, setDelErr] = useState<string | null>(null);
 
-  async function confirmDeleteOne() {
-    if (!delTarget) return;
+  function openDeleteOne(p: Paper) {
+    setDelTarget(p); setDelIds(null); setClearAll(false); setDelStep(1); setDelErr(null);
+  }
+  function openDeleteMany(ids: string[], clear = false) {
+    setDelTarget(null); setDelIds(ids); setClearAll(clear); setDelStep(1); setDelErr(null);
+  }
+  function titlePrefix(p: Paper): string {
+    const t = (p.title || "").trim();
+    return t.length >= 6 ? t.slice(0, 6) : p.id.slice(-6);
+  }
+  const delRequireText = clearAll ? "清空"
+    : delTarget ? titlePrefix(delTarget)
+    : delIds ? `删除 ${delIds.length} 篇` : "";
+
+  async function performDelete() {
+    const ids = delTarget ? [delTarget.id] : (delIds || []);
+    if (!ids.length) return;
     setDeleting(true); setDelErr(null);
+    const snapshot = papers;
+    // 乐观更新：先移出列表；失败时整表回滚并显示后端原因
+    setPapers(ps => ps.filter(p => !ids.includes(p.id)));
+    setSelected([]);
     try {
-      const r = await fetch(`${apiBase()}/api/papers/${delTarget.id}`, { method: "DELETE" });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.detail || `删除失败（HTTP ${r.status}）`);
-      coverCache.delete(delTarget.id);
-      setPapers(ps => ps.filter(x => x.id !== delTarget.id));
-      setDelTarget(null);
+      if (delTarget && !clearAll) {
+        await apiJson(`/api/papers/${delTarget.id}`, { method: "DELETE" });
+        coverCache.delete(delTarget.id);
+      } else if (clearAll) {
+        await apiJson("/api/papers", { method: "DELETE" });
+        coverCache.clear();
+      } else {
+        const j = await apiJson<{ results: { id: string; ok: boolean; error?: string }[] }>(
+          "/api/papers/batch-delete",
+          { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ids }) });
+        const failed = j.results.filter(r => !r.ok);
+        failed.forEach(r => coverCache.delete(r.id));
+        if (failed.length) {
+          setPapers(ps => [...ps, ...snapshot.filter(p => failed.some(f => f.id === p.id))]);
+          throw new Error(failed.map(f => `${f.id}: ${f.error}`).join("；"));
+        }
+        ids.forEach(id => coverCache.delete(id));
+      }
+      setToast(`✓ 已删除 ${ids.length} 篇论文`);
+      setDelStep(0); setDelTarget(null); setDelIds(null); setClearAll(false);
+      setTimeout(() => setToast(null), 6000);
     } catch (e) {
-      setDelErr(e instanceof Error ? e.message : String(e));
+      setPapers(snapshot);
+      setDelErr(errorMessage(e));
     } finally { setDeleting(false); }
   }
 
-  async function confirmClearAll() {
-    setDeleting(true); setDelErr(null);
+  const cacheLabels: Record<string, string> = {
+    figures: "图表裁剪缓存", translations: "中文译文缓存", thumbnails: "封面缩略图缓存",
+  };
+  function openCacheClear(kind: "figures" | "translations" | "thumbnails") {
+    setCacheKind(kind); setCacheStep(1); setCacheErr(null); setCacheMsg(null);
+  }
+  async function performCacheClear() {
+    if (!cacheKind) return;
+    setCacheBusy(true); setCacheErr(null);
     try {
-      const r = await fetch(`${apiBase()}/api/papers`, { method: "DELETE" });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.detail || `清空失败（HTTP ${r.status}）`);
-      coverCache.clear();
-      setPapers([]);
-      setClearOpen(false);
+      const j = await apiJson<any>(`/api/cache/clear?kind=${cacheKind}`, { method: "POST" });
+      const n = j.deleted_rows ?? j.files ?? 0;
+      setCacheMsg(`✓ 已清理${cacheLabels[cacheKind]}：${n}${j.deleted_rows != null ? " 行" : " 个文件"}`);
+      setCacheStep(0); setCacheKind(null);
+      if (cacheKind === "thumbnails") coverCache.clear();
+      if (cacheKind === "translations") await refresh(true);
+      setTimeout(() => setCacheMsg(null), 6000);
     } catch (e) {
-      setDelErr(e instanceof Error ? e.message : String(e));
-    } finally { setDeleting(false); }
+      setCacheErr(errorMessage(e));
+    } finally { setCacheBusy(false); }
   }
 
-  // 批量上传：并发 2 篇解析（浏览器与后端都能承受），重复项自动跳过并汇总建议
+  // 任务条：DB 持久化，刷新页面/切页后仍在；1s → 2s → 3s 退避轮询
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function load() {
+      try {
+        const j = await apiJson<{ jobs: any[] }>("/api/jobs?limit=20");
+        if (!alive) return;
+        setJobs(j.jobs || []);
+        const active = (j.jobs || []).some((x: any) =>
+          ["queued", "running", "parsing"].includes(x.status));
+        timer = setTimeout(load, active ? 1000 : 10000);
+      } catch {
+        if (alive) timer = setTimeout(load, 3000);
+      }
+    }
+    load();
+    return () => { alive = false; if (timer) clearTimeout(timer); };
+  }, []);
+
+  async function removeJob(jobId: string, purge: boolean) {
+    try {
+      await apiFetch(`/api/jobs/${jobId}?purge=${purge ? "true" : "false"}`,
+        { method: "DELETE" });
+      setJobs(js => js.filter(j => j.job_id !== jobId));
+      await refresh(true);
+    } catch (e) { setToast(`✗ ${errorMessage(e)}`); }
+  }
+
+  // 批量上传：只做受理，不在这里等待解析；任务条统一显示进度
   async function handleBatch(list: File[]) {
     setUploading(true); setDup(null); setDiff(null); setUploadErr(null);
-    setJob(null); setUploadDone(null);
-    let ok = 0, dupCount = 0, ocr = 0, fail = 0;
-    let dupNote = "";
+    setUploadDone(null);
+    let accepted = 0;
     const failures: string[] = [];
-    let started = 0;
-
-    async function uploadOne(file: File) {
-      const seq = ++started;
-      setBatchMsg(`批量上传 ${seq}/${list.length}：${file.name}`);
+    for (const [i, file] of list.entries()) {
+      setBatchMsg(`批量受理 ${i + 1}/${list.length}：${file.name}`);
       const fd = new FormData();
       fd.append("file", file);
       try {
-        const r = await fetch(`${apiBase()}/api/papers/upload`, { method: "POST", body: fd });
-        const j = await r.json();
-        if (!r.ok) {
-          fail++; failures.push(`${file.name}: ${j.detail || `HTTP ${r.status}`}`);
-          return;
-        }
-        if (j.status === "ok") { ok++; return; }
-        if (j.status === "duplicate") {
-          dupCount++; dupNote = j.suggestion || j.duplicate?.suggestion || dupNote;
-          return;
-        }
-        if (!j.job_id) {
-          fail++; failures.push(`${file.name}: ${j.detail || "未知错误"}`);
-          return;
-        }
-        let last: any = null;
-        for (let k = 0; k < 1800; k++) {
-          await new Promise(res => setTimeout(res, 800));
-          const jr = await fetch(`${apiBase()}/api/papers/jobs/${j.job_id}`);
-          if (!jr.ok) break;
-          last = await jr.json();
-          if (last.status !== "parsing" && last.status !== "queued") break;
-        }
-        if (last?.status === "done") {
-          ok++;
-          if (last.result?.ocr_pages) ocr++;
-        } else if (last?.status === "duplicate") {
-          dupCount++; dupNote = last.suggestion || last.duplicate?.suggestion || dupNote;
-        } else if (last?.status === "error") {
-          fail++; failures.push(`${file.name}: ${last.message || "解析失败"}`);
+        const j = await apiJson<any>("/api/papers/upload", { method: "POST", body: fd });
+        if (j.status === "ok") { accepted++; continue; }
+        if (j.job_id) {
+          accepted++;
+          setJobs(js => [{ job_id: j.job_id, filename: file.name, status: "queued",
+            stage: "上传成功，等待解析", progress: 0, pages_done: 0, pages_total: 0,
+            elapsed: 0, error_code: null }, ...js]);
         } else {
-          fail++; failures.push(`${file.name}: 解析超时（后台仍在继续）`);
+          failures.push(`${file.name}: ${j.detail || "未知错误"}`);
         }
       } catch (e) {
-        fail++; failures.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
+        failures.push(`${file.name}: ${errorMessage(e)}`);
       }
     }
-
-    // 并发 2 的 worker 池：同一时刻最多两篇在解析，避免 N 篇串行等待
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(2, list.length) }, async () => {
-      while (cursor < list.length) {
-        const file = list[cursor++];
-        await uploadOne(file);
-      }
-    });
-    await Promise.all(workers);
-
-    await refresh(true);
     setBatchMsg(null);
-    setUploadDone(
-      `批量上传完成：入库 ${ok} 篇 · 重复跳过 ${dupCount} 篇` +
-      (dupNote ? `（${dupNote}）` : dupCount ? "（建议保留最新版本）" : "") +
-      (ocr ? ` · OCR ${ocr} 篇` : "") + (fail ? ` · 失败 ${fail} 篇` : ""));
+    setUploadDone(`已受理 ${accepted} 个上传任务，可在上方「处理中」查看进度` +
+      (failures.length ? `；失败 ${failures.length} 个` : ""));
     if (failures.length) setUploadErr(failures.slice(0, 5).join("；"));
     setUploading(false);
     setTimeout(() => setUploadDone(null), 12000);
@@ -339,54 +396,28 @@ export default function LibraryPage() {
   async function handleFiles(files: FileList | null) {
     if (!files || !files.length) return;
     if (files.length > 1) { await handleBatch(Array.from(files)); return; }
-    setUploading(true); setDup(null); setDiff(null); setUploadErr(null); setJob(null);
+    setUploading(true); setDup(null); setDiff(null); setUploadErr(null);
     setUploadDone(null);
     try {
       const fd = new FormData();
       fd.append("file", files[0]);
-      const r = await fetch(`${apiBase()}/api/papers/upload`, { method: "POST", body: fd });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.detail || `上传失败（HTTP ${r.status}）`);
+      // 上传受理后立即返回，不再有 for(1800) 阻塞轮询
+      const j = await apiJson<any>("/api/papers/upload", { method: "POST", body: fd });
       if (j.status === "ok") {
         setUploadDone(`✓ 已入库：${j.title?.slice(0, 50)}（${j.num_pages} 页，${j.refs_count} 条参考文献）`);
         await refresh(true);
         return;
       }
       if (j.status === "duplicate") { await resolveDuplicate(j.job_id, j.duplicate, j.version_diff); return; }
-      if (!j.job_id) { setUploadErr(j.detail || JSON.stringify(j).slice(0, 200)); return; }
-
-      // 后端已改为「上传即返回、后台解析」，这里轮询进度，
-      // 大文件解析期间全站仍可用，也能看到逐页进度而不是一直转圈。
-      let last: any = null;
-      for (let i = 0; i < 1800; i++) {
-        await new Promise(res => setTimeout(res, 800));
-        const jr = await fetch(`${apiBase()}/api/papers/jobs/${j.job_id}`);
-        if (!jr.ok) throw new Error(`进度查询失败（HTTP ${jr.status}）`);
-        last = await jr.json();
-        setJob(last);
-        if (last.status !== "parsing" && last.status !== "queued") break;
-      }
-      if (!last) throw new Error("解析超时，请稍后在文库刷新查看");
-      if (last.status === "done") {
-        const res = last.result || {};
-        setJob(null);
-        setUploadDone(`✓ 解析完成：${res.title?.slice(0, 50) || "论文"}（${res.num_pages || "?"} 页）${res.ocr_pages ? ` · OCR ${res.ocr_pages} 页` : ""}`);
-        await refresh(true);
-      } else if (last.status === "duplicate") {
-        setJob(null);
-        await resolveDuplicate(j.job_id, last.duplicate, last.version_diff);
-      } else if (last.status === "error") {
-        throw new Error(last.message || "解析失败");
-      } else {
-        throw new Error("解析超时，任务仍在后台继续，稍后刷新文库即可");
-      }
+      if (!j.job_id) throw new Error(j.detail || JSON.stringify(j).slice(0, 200));
+      setJobs(js => [{ job_id: j.job_id, filename: files[0].name, status: "queued",
+        stage: "上传成功，等待解析", progress: 0, pages_done: 0, pages_total: 0,
+        elapsed: 0, error_code: null }, ...js]);
+      setUploadDone(`✓ ${files[0].name} 已受理，任务在上方「处理中」自己跑，可离开页面`);
+      setTimeout(() => setUploadDone(null), 6000);
     } catch (e) {
-      setUploadErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setUploading(false);
-      // 完成提示 6 秒后自动消失（让用户看到结果后还能继续拖文件）
-      if (uploadDone) setTimeout(() => setUploadDone(null), 6000);
-    }
+      setUploadErr(errorMessage(e));
+    } finally { setUploading(false); }
   }
 
   // 重复文献确认：同 arXiv family 让用户选「覆盖 / 并存 / 不入库」，
@@ -418,6 +449,69 @@ export default function LibraryPage() {
 
   return (
     <div className="grid">
+      {toast && (
+        <div role="status" style={{ padding: 10, borderRadius: 8, background: "#ecfdf5",
+          border: "1px solid #a7f3d0", color: "#047857", fontSize: 13 }}>{toast}</div>
+      )}
+
+      {/* 全局任务条：任务在数据库里，切页 / 刷新后依然可见 */}
+      {jobs.length > 0 && (
+        <section className="card" style={{ padding: 12 }}>
+          <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+            <strong style={{ fontSize: 14 }}>
+              📦 处理中（{jobs.filter(j => ["queued", "running", "parsing"].includes(j.status)).length}）
+            </strong>
+            <button className="btn ghost" style={{ padding: "2px 10px", fontSize: 12 }}
+              onClick={() => setJobsMin(v => !v)}>{jobsMin ? "展开" : "最小化"}</button>
+          </div>
+          {!jobsMin && (
+            <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
+              {jobs.map(j => {
+                const active = ["queued", "running", "parsing"].includes(j.status);
+                const label = j.status === "done" ? "已完成" : j.status === "duplicate"
+                  ? "检测到重复，等待确认" : j.status === "failed" ? "解析失败"
+                  : j.status === "canceled" ? "已取消" : j.stage || "等待解析";
+                return (
+                  <div key={j.job_id} style={{ border: "1px solid var(--line)",
+                    borderRadius: 8, padding: "8px 10px" }}>
+                    <div className="row" style={{ justifyContent: "space-between", gap: 8,
+                      flexWrap: "wrap" }}>
+                      <span style={{ fontSize: 13, minWidth: 0, overflowWrap: "anywhere" }}>
+                        {j.filename || "论文"} · {label}
+                        {j.pages_total > 0 && ` · ${j.pages_done}/${j.pages_total} 页`}
+                        {j.elapsed != null && ` · ${j.elapsed}s`}
+                      </span>
+                      <span className="row" style={{ gap: 6 }}>
+                        {active && (
+                          <button className="btn ghost" style={{ padding: "2px 8px", fontSize: 12 }}
+                            onClick={() => removeJob(j.job_id, false)}>取消</button>
+                        )}
+                        {!active && (
+                          <button className="btn ghost" style={{ padding: "2px 8px", fontSize: 12 }}
+                            onClick={() => removeJob(j.job_id, true)}>清除</button>
+                        )}
+                      </span>
+                    </div>
+                    {active && (
+                      <div style={{ height: 5, borderRadius: 99, background: "#eef2ff",
+                        marginTop: 6, overflow: "hidden" }}>
+                        <div style={{ height: "100%", width: `${Math.min(100, j.progress || 0)}%`,
+                          background: "var(--brand-grad, var(--brand))", transition: "width .3s" }} />
+                      </div>
+                    )}
+                    {j.error_code && (
+                      <div style={{ fontSize: 12, color: "#b45309", marginTop: 5 }}>
+                        {errorAdvice(j.error_code)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       <section className="card">
         <h2 style={{ marginTop: 0 }}>上传 PDF 到文库</h2>
         <p style={{ color: "var(--ink-3)", fontSize: 13 }}>
@@ -438,36 +532,12 @@ export default function LibraryPage() {
           <div className="sk-label" style={{ marginTop: 10 }}>{batchMsg}</div>
         )}
         {uploading && (
-          <div style={{ marginTop: 12 }}>
-            {job && job.pages_total > 0 ? (
-              <div>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5,
-                  color: "var(--ink-2)", marginBottom: 6 }}>
-                  <span>{job.stage || "解析中"} · {job.pages_done}/{job.pages_total} 页</span>
-                  <span>{job.elapsed}s</span>
-                </div>
-                <div style={{ height: 6, borderRadius: 99, background: "#eef2ff", overflow: "hidden" }}>
-                  <div style={{ height: "100%", width: `${Math.min(100, Math.round(
-                    (job.pages_done / Math.max(1, job.pages_total)) * 100))}%`,
-                    background: "var(--brand-grad, var(--brand))", transition: "width .3s" }} />
-                </div>
-                <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 6 }}>
-                  解析在后台进行，你可以先去问答或阅读其他论文，完成后文库会自动刷新。
-                </div>
-              </div>
-            ) : (
-              <div style={{ padding: 12, background: "#eef2ff", borderRadius: 8,
-                fontSize: 13, color: "#3730a3" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span style={{ fontSize: 18 }}>⏳</span>
-                  <span>{job?.stage || "上传成功，正在解析版式与抽取参考文献…"}</span>
-                </div>
-                <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 6, paddingLeft: 26 }}>
-                  PDF 已保存到服务器。首次解析需要 2-10 秒，大论文可能更久。
-                  你可以先去文库看看已有的论文。
-                </div>
-              </div>
-            )}
+          <div style={{ marginTop: 12, padding: 12, background: "#eef2ff",
+            borderRadius: 8, fontSize: 13, color: "#3730a3" }}>
+            ⏳ 正在提交文件… 受理后任务会出现在上方「处理中」条，可离开页面继续做别的事。
+            <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 6 }}>
+              请求 10 秒无响应会明确提示，不会无限转圈。
+            </div>
           </div>
         )}
         {uploadDone && !uploading && (
@@ -554,14 +624,41 @@ export default function LibraryPage() {
       </section>
 
       <section className="card">
-        <div className="row" style={{ justifyContent: "space-between" }}>
+        <h3 style={{ marginTop: 0 }}>🧹 维护 / 清理派生缓存</h3>
+        <p style={{ color: "var(--ink-3)", fontSize: 12.5 }}>
+          缓存均可从原文重建；清理译文会删除库中全部中文译文，需两步确认。
+        </p>
+        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+          <button className="btn ghost" disabled={cacheBusy}
+            onClick={() => openCacheClear("figures")}>清理图表缓存</button>
+          <button className="btn ghost" disabled={cacheBusy}
+            onClick={() => openCacheClear("translations")}>清理译文缓存</button>
+          <button className="btn ghost" disabled={cacheBusy}
+            onClick={() => openCacheClear("thumbnails")}>清理封面缓存</button>
+        </div>
+        {cacheMsg && (
+          <div style={{ marginTop: 10, fontSize: 12.5, color: "#047857" }}>{cacheMsg}</div>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
           <h3 style={{ margin: 0 }}>文库（{papers.length}）</h3>
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+            {selected.length > 0 && (
+              <>
+                <span style={{ fontSize: 13, color: "var(--ink-2)" }}>已选 {selected.length} 篇</span>
+                <button className="btn ghost" disabled={deleting}
+                  onClick={() => openDeleteMany(selected)}
+                  style={{ color: "#dc2626", borderColor: "#fecaca" }}>删除所选</button>
+                <button className="btn ghost" onClick={() => setSelected([])}>取消选择</button>
+              </>
+            )}
             {papers.length > 0 && (
               <button className="btn ghost" disabled={loading || deleting}
-                onClick={() => { setDelErr(null); setClearOpen(true); }}
+                onClick={() => openDeleteMany(papers.map(p => p.id), true)}
                 style={{ color: "#dc2626", borderColor: "#fecaca" }}>
-                🗑 清空文库
+                清空文库
               </button>
             )}
             <button className="btn ghost" disabled={loading} onClick={() => refresh()}>刷新</button>
@@ -579,8 +676,10 @@ export default function LibraryPage() {
         ) : (
         <div className="grid papers" style={{ marginTop: 12 }}>
           {papers.map((p) => (
-            <PaperCard key={p.id} p={p}
-              onDelete={(x) => { setDelErr(null); setDelTarget(x); }} />
+            <PaperCard key={p.id} p={p} onDelete={openDeleteOne}
+              selected={selected.includes(p.id)}
+              onToggle={(id) => setSelected(ids => ids.includes(id)
+                ? ids.filter(x => x !== id) : [...ids, id])} />
           ))}
           {papers.length === 0 && (
             <div style={{ gridColumn: "1 / -1" }}>
@@ -593,83 +692,68 @@ export default function LibraryPage() {
         )}
       </section>
 
-      <ConfirmDialog
-        open={!!delTarget}
-        title="删除这篇论文？"
-        confirmText="确认删除"
-        busy={deleting}
-        err={delErr}
-        onCancel={() => { if (!deleting) { setDelTarget(null); setDelErr(null); } }}
-        onConfirm={confirmDeleteOne}
-        body={<>
-          <div>即将从文库删除：<strong>{delTarget?.title || delTarget?.id}</strong></div>
-          <div style={{ marginTop: 6 }}>
-            将同时移除该论文的 PDF、解析分块、参考文献、中文译文与封面缓存，删除后不可恢复。
-          </div>
-        </>}
-      />
-
-      <ConfirmDialog
-        open={clearOpen}
-        title="清空整个文库？"
-        confirmText="确认清空全部"
-        busy={deleting}
-        err={delErr}
-        requireText="清空"
-        onCancel={() => { if (!deleting) { setClearOpen(false); setDelErr(null); } }}
-        onConfirm={confirmClearAll}
-        body={<>
-          <div>文库内共 <strong>{papers.length}</strong> 篇论文将被全部删除。</div>
-          <div style={{ marginTop: 6 }}>
-            PDF 文件、解析分块、参考文献、翻译与封面缓存会一并清除，且不可恢复。
-          </div>
-        </>}
-      />
-    </div>
-  );
-}
-
-/** 二次确认弹窗：requireText 非空时必须原样输入该词才能确认。 */
-function ConfirmDialog({ open, title, body, confirmText, requireText, busy, err,
-  onCancel, onConfirm }: {
-  open: boolean; title: string; body?: ReactNode; confirmText: string;
-  requireText?: string; busy?: boolean; err?: string | null;
-  onCancel: () => void; onConfirm: () => void;
-}) {
-  const [typed, setTyped] = useState("");
-  useEffect(() => { if (open) setTyped(""); }, [open]);
-  if (!open) return null;
-  const ok = !requireText || typed.trim() === requireText;
-  return (
-    <div role="dialog" aria-modal="true" aria-label={title}
-      onClick={onCancel}
-      style={{ position: "fixed", inset: 0, zIndex: 100, background: "rgba(15,23,42,.45)",
-        display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
-      <div className="card" onClick={(e) => e.stopPropagation()}
-        style={{ maxWidth: 460, width: "100%", margin: 0 }}>
-        <h3 style={{ marginTop: 0 }}>⚠ {title}</h3>
-        <div style={{ fontSize: 13, color: "var(--ink-3)", lineHeight: 1.8 }}>{body}</div>
-        {requireText && (
-          <div style={{ marginTop: 12 }}>
-            <div style={{ fontSize: 12, marginBottom: 6 }}>
-              此操作不可撤销。请输入「{requireText}」以确认：
+      {delStep === 1 && (
+        <ConfirmDanger
+          title={clearAll ? "清空整个文库？" : delTarget ? "删除这篇论文？" : "删除所选论文？"}
+          confirmLabel="继续"
+          busy={deleting} err={delErr}
+          onCancel={() => { setDelStep(0); setDelTarget(null); setDelIds(null); setClearAll(false); setDelErr(null); }}
+          onConfirm={() => { setDelErr(null); setDelStep(2); }}
+          detail={<>
+            <div>{clearAll ? `文库内共 ${papers.length} 篇论文将被全部删除。`
+              : delTarget ? <>即将从文库删除：<strong>{delTarget.title || delTarget.id}</strong>
+                <div style={{ marginTop: 4 }}>作者：{(delTarget.authors || []).slice(0, 3).join(", ") || "未知"}
+                  · 页数：{delTarget.num_pages} · 最近入库：{delTarget.created_at || "未知"}</div></>
+              : <>即将删除所选 <strong>{delIds?.length || 0}</strong> 篇论文。</>}</div>
+            <div style={{ marginTop: 6 }}>
+              将同时删除 PDF、解析分块、参考文献、中文译文、封面缓存；删除后不可恢复。
             </div>
-            <input autoFocus value={typed} onChange={(e) => setTyped(e.target.value)}
-              placeholder={requireText} style={{ width: "100%" }} />
-          </div>
-        )}
-        {err && (
-          <div style={{ marginTop: 10, fontSize: 12, color: "#dc2626" }}>删除失败：{err}</div>
-        )}
-        <div className="row" style={{ justifyContent: "flex-end", gap: 8, marginTop: 18 }}>
-          <button className="btn ghost" onClick={onCancel} disabled={busy}>取消</button>
-          <button className="btn" onClick={onConfirm} disabled={!ok || busy}
-            style={{ background: "#dc2626", borderColor: "#dc2626", color: "#fff",
-              opacity: !ok || busy ? 0.55 : 1 }}>
-            {busy ? "处理中…" : confirmText}
-          </button>
-        </div>
-      </div>
+          </>}
+        />
+      )}
+      {delStep === 2 && (
+        <ConfirmDanger
+          title="最后确认"
+          confirmLabel={clearAll ? "确认清空全部" : "确认删除"}
+          requireText={delRequireText}
+          busy={deleting} err={delErr}
+          onCancel={() => { setDelStep(0); setDelTarget(null); setDelIds(null); setClearAll(false); setDelErr(null); }}
+          onConfirm={performDelete}
+          detail={<>
+            请输入「<strong>{delRequireText}</strong>」后按钮才会点亮。
+            {delTarget && !clearAll && (
+              <div style={{ marginTop: 6, fontSize: 12 }}>
+                提示：标题不足 6 个字时请输入论文 id 后 6 位。
+              </div>
+            )}
+          </>}
+        />
+      )}
+      {cacheStep === 1 && cacheKind && (
+        <ConfirmDanger
+          title={`清理${cacheLabels[cacheKind]}？`}
+          confirmLabel="继续"
+          busy={cacheBusy} err={cacheErr}
+          onCancel={() => { setCacheStep(0); setCacheKind(null); setCacheErr(null); }}
+          onConfirm={() => { setCacheErr(null); setCacheStep(2); }}
+          detail={<>
+            将清理全部{cacheLabels[cacheKind]}
+            {cacheKind === "translations" && "（论文正文与 PDF 不受影响）"}。
+            派生数据可按需重建。
+          </>}
+        />
+      )}
+      {cacheStep === 2 && cacheKind && (
+        <ConfirmDanger
+          title="最后确认"
+          confirmLabel="确认清理"
+          requireText="清理"
+          busy={cacheBusy} err={cacheErr}
+          onCancel={() => { setCacheStep(0); setCacheKind(null); setCacheErr(null); }}
+          onConfirm={performCacheClear}
+          detail={<>请输入「清理」以确认清理{cacheLabels[cacheKind]}。</>}
+        />
+      )}
     </div>
   );
 }
