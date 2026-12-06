@@ -63,6 +63,76 @@ export async function apiJson<T>(
   return body as T;
 }
 
+/**
+ * 订阅单个任务的 SSE 进度（优先通道）。
+ *
+ * 用 fetch + ReadableStream 而不是 EventSource：能带 AbortSignal、能自定义
+ * 连接超时、Safari 下也无需插件；连接失败/被代理截断时回调 onFallback，
+ * 由调用方降级为轮询（1s → 2s → 3s 退避）。
+ *
+ * 返回取消订阅函数；组件卸载时务必调用，避免长连接泄漏。
+ */
+export function subscribeJobEvents(
+  jobId: string,
+  handlers: {
+    onProgress: (job: any) => void;
+    onDone: (job: any) => void;
+    onFallback: (reason: string) => void;
+  },
+  opts: { signal?: AbortSignal; connectTimeoutMs?: number } = {},
+): () => void {
+  const ctrl = new AbortController();
+  const unlink = () => ctrl.abort();
+  opts.signal?.addEventListener("abort", unlink, { once: true });
+  const connectTimer = setTimeout(
+    () => ctrl.abort(), Math.max(3000, opts.connectTimeoutMs ?? 8000));
+  let gotFrame = false;
+  let settled = false;
+
+  (async () => {
+    try {
+      const r = await fetch(`${apiBase()}/api/jobs/${jobId}/events`, {
+        signal: ctrl.signal, cache: "no-store",
+        headers: { Accept: "text/event-stream" },
+      });
+      if (!r.ok || !r.body) throw new Error(`SSE HTTP ${r.status}`);
+      clearTimeout(connectTimer);
+      gotFrame = true;
+      const reader = r.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let cut: number;
+        while ((cut = buf.indexOf("\n\n")) >= 0) {
+          const frame = buf.slice(0, cut);
+          buf = buf.slice(cut + 2);
+          const ev = /^event:\s*(\S+)/m.exec(frame)?.[1] || "progress";
+          const data = /^data:\s*(.+)$/m.exec(frame)?.[1];
+          if (!data) continue;
+          let payload: any;
+          try { payload = JSON.parse(data); } catch { continue; }
+          if (ev === "error") throw new Error(payload?.detail || "SSE 服务端错误");
+          handlers.onProgress(payload);
+          if (ev === "done") { settled = true; handlers.onDone(payload); }
+        }
+      }
+      if (!settled && !ctrl.signal.aborted) handlers.onFallback("SSE 连接提前结束");
+    } catch (e) {
+      if (ctrl.signal.aborted) return;  // 主动取消，不触发降级
+      const reason = e instanceof Error ? e.message : String(e);
+      handlers.onFallback(gotFrame ? reason : `SSE 不可用：${reason}`);
+    } finally {
+      clearTimeout(connectTimer);
+      opts.signal?.removeEventListener("abort", unlink);
+    }
+  })();
+
+  return () => ctrl.abort();
+}
+
 export function errorMessage(e: unknown): string {
   if (e instanceof HttpError) return e.message;
   return e instanceof Error ? e.message : String(e);

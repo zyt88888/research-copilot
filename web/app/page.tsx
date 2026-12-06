@@ -1,6 +1,6 @@
 ﻿"use client";
 import { apiBase } from "../lib/apiBase";
-import { apiFetch, apiJson, errorMessage, errorAdvice } from "../lib/http";
+import { apiFetch, apiJson, errorMessage, errorAdvice, subscribeJobEvents } from "../lib/http";
 import ConfirmDanger from "../components/ConfirmDanger";
 import { useEffect, useState, useRef } from "react";
 import { Empty, ErrorState, Skeleton } from "../components/State";
@@ -17,6 +17,32 @@ type Paper = {
 const coverCache = new Map<string, string>();
 const coverPending = new Map<string, Promise<string | null>>();
 
+// 封面请求并发闸门：首屏 N 张卡片不再一次性打满后端，最多同时 4 个请求。
+// 视口外的卡片由 IntersectionObserver 拦住，不进入队列。
+const COVER_MAX_CONCURRENT = 4;
+let coverActive = 0;
+const coverQueue: Array<() => void> = [];
+
+function pumpCoverQueue() {
+  while (coverActive < COVER_MAX_CONCURRENT && coverQueue.length) {
+    const run = coverQueue.shift()!;
+    coverActive++;
+    run();
+  }
+}
+
+function withCoverSlot<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    coverQueue.push(() => {
+      task().then(resolve, reject).finally(() => {
+        coverActive--;
+        pumpCoverQueue();
+      });
+    });
+    pumpCoverQueue();
+  });
+}
+
 async function listPapers(): Promise<Paper[]> {
   const j = await apiJson<{ papers: Paper[] }>("/api/papers");
   return j.papers || [];
@@ -25,7 +51,7 @@ async function listPapers(): Promise<Paper[]> {
 async function loadCover(paperId: string): Promise<string | null> {
   if (coverCache.has(paperId)) return coverCache.get(paperId)!;
   if (coverPending.has(paperId)) return coverPending.get(paperId)!;
-  const p = (async () => {
+  const p = withCoverSlot(async () => {
     try {
       const r = await apiFetch(`/api/thumbnails/${paperId}`, { cache: "force-cache" });
       if (!r.ok) return null;
@@ -34,7 +60,7 @@ async function loadCover(paperId: string): Promise<string | null> {
       if (url) coverCache.set(paperId, url);
       return url;
     } catch { return null; }
-  })();
+  });
   coverPending.set(paperId, p);
   return p;
 }
@@ -47,23 +73,42 @@ function PaperCard({ p, onDelete, selected, onToggle }: {
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [coverLoading, setCoverLoading] = useState(true);
   const [coverFailed, setCoverFailed] = useState(false);
+  const coverRef = useRef<HTMLDivElement>(null);
   const scanned = Object.keys(p.page_flags || {}).length > 0;
 
   useEffect(() => {
     let alive = true;
     const url = coverCache.get(p.id);
     if (url) { setCoverUrl(url); setCoverLoading(false); return; }
-    // 懒加载：等浏览器空闲再请求（不阻塞首屏渲染）
-    const load = () => loadCover(p.id).then(u => {
-      if (!alive) return;
-      if (u) setCoverUrl(u); else setCoverFailed(true);
-      setCoverLoading(false);
-    });
-    if ("requestIdleCallback" in window) {
-      (window as any).requestIdleCallback(load, { timeout: 3000 });
-    } else {
-      setTimeout(load, 200);
+    // 视口懒加载：封面进入视口（提前 200px 预热）才发起请求；
+    // 视口外的卡片完全不占用请求配额，避免首屏 N 个并发。
+    let started = false;
+    const load = () => {
+      if (started || !alive) return;
+      started = true;
+      loadCover(p.id).then(u => {
+        if (!alive) return;
+        if (u) setCoverUrl(u); else setCoverFailed(true);
+        setCoverLoading(false);
+      });
+    };
+    const el = coverRef.current;
+    if (typeof IntersectionObserver !== "undefined" && el) {
+      const io = new IntersectionObserver((entries) => {
+        if (entries.some(e => e.isIntersecting)) { io.disconnect(); load(); }
+      }, { rootMargin: "200px" });
+      io.observe(el);
+      return () => { alive = false; io.disconnect(); };
     }
+    // 老浏览器降级：浏览器空闲时加载
+    const fallback = () => {
+      if ("requestIdleCallback" in window) {
+        (window as any).requestIdleCallback(load, { timeout: 3000 });
+      } else {
+        setTimeout(load, 200);
+      }
+    };
+    fallback();
     return () => { alive = false; };
   }, [p.id]);
 
@@ -87,7 +132,7 @@ function PaperCard({ p, onDelete, selected, onToggle }: {
         </label>
       )}
       {/* 封面 */}
-      <div className="cover">
+      <div className="cover" ref={coverRef}>
         {coverLoading && <div className="cover-sk" />}
         {coverUrl && (
           <img
@@ -331,24 +376,93 @@ export default function LibraryPage() {
     } finally { setCacheBusy(false); }
   }
 
-  // 任务条：DB 持久化，刷新页面/切页后仍在；1s → 2s → 3s 退避轮询
+  // 任务条：DB 持久化，刷新/切页后仍在。
+  // 活跃任务优先订阅 SSE（实时进度 + eta），SSE 不可用时自动降级为
+  // 1s → 2s → 3s 退避轮询；非活跃时保持 10s 低频兜底。
+  const [progressMode, setProgressMode] = useState<"sse" | "poll" | "idle">("idle");
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let pollDelay = 1000;
+    let sseDisabled = false;
+    const subscriptions = new Map<string, () => void>();
+    const listAbort = new AbortController();
+    const activeStatus = ["queued", "running", "parsing"];
+
+    function stopAll() {
+      subscriptions.forEach(stop => stop());
+      subscriptions.clear();
+    }
+
+    function syncSubscriptions(list: any[]) {
+      if (sseDisabled) return;
+      const activeIds = list.filter(j => activeStatus.includes(j.status))
+        .map(j => j.job_id as string).slice(0, 3);   // 最多 3 条 SSE 长连接
+      subscriptions.forEach((stop, id) => {
+        if (!activeIds.includes(id)) { stop(); subscriptions.delete(id); }
+      });
+      for (const id of activeIds) {
+        if (subscriptions.has(id)) continue;
+        const stop = subscribeJobEvents(id, {
+          onProgress: (view) => {
+            if (!alive) return;
+            setProgressMode("sse");
+            setJobs(js => js.map(j => j.job_id === id ? { ...j, ...view } : j));
+          },
+          onDone: (view) => {
+            if (!alive) return;
+            setJobs(js => js.map(j => j.job_id === id ? { ...j, ...view } : j));
+            setToast(`✓ ${view.filename || "论文"} 已处理完成`);
+            setTimeout(() => setToast(null), 6000);
+            refresh(true);   // 完成后原地更新文库列表
+          },
+          onFallback: () => {
+            if (!alive || sseDisabled) return;
+            sseDisabled = true;      // SSE 不可用，整段会话退回轮询
+            stopAll();
+            setProgressMode("poll");
+            pollDelay = 1000;
+            schedule(pollDelay);
+          },
+        }, { signal: listAbort.signal });
+        subscriptions.set(id, stop);
+      }
+      if (activeIds.length && subscriptions.size) setProgressMode("sse");
+      else if (!activeIds.length) setProgressMode("idle");
+    }
+
+    function schedule(delay: number) {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(load, delay);
+    }
+
     async function load() {
       try {
         const j = await apiJson<{ jobs: any[] }>("/api/jobs?limit=20");
         if (!alive) return;
-        setJobs(j.jobs || []);
-        const active = (j.jobs || []).some((x: any) =>
-          ["queued", "running", "parsing"].includes(x.status));
-        timer = setTimeout(load, active ? 1000 : 10000);
+        const list = j.jobs || [];
+        setJobs(list);
+        syncSubscriptions(list);
+        const hasActive = list.some((x: any) => activeStatus.includes(x.status));
+        if (sseDisabled && hasActive) {
+          schedule(pollDelay);
+          pollDelay = Math.min(3000, pollDelay + 1000);  // 1 → 2 → 3 → 3
+        } else {
+          schedule(hasActive ? 3000 : 10000);  // SSE 正常时低频兜底；无活跃任务 10s
+        }
       } catch {
-        if (alive) timer = setTimeout(load, 3000);
+        if (!alive) return;
+        schedule(Math.min(3000, pollDelay));
+        pollDelay = Math.min(3000, pollDelay + 1000);
       }
     }
     load();
-    return () => { alive = false; if (timer) clearTimeout(timer); };
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+      listAbort.abort();
+      stopAll();
+    };
   }, []);
 
   async function removeJob(jobId: string, purge: boolean) {
@@ -460,6 +574,11 @@ export default function LibraryPage() {
           <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
             <strong style={{ fontSize: 14 }}>
               📦 处理中（{jobs.filter(j => ["queued", "running", "parsing"].includes(j.status)).length}）
+              <span title={progressMode === "sse" ? "SSE 实时进度" : progressMode === "poll" ? "SSE 不可用，已降级轮询" : "无活跃任务"}
+                style={{ marginLeft: 8, fontSize: 11, fontWeight: 400,
+                  color: progressMode === "sse" ? "#047857" : "var(--ink-3)" }}>
+                {progressMode === "sse" ? "● SSE 实时" : progressMode === "poll" ? "○ 轮询" : ""}
+              </span>
             </strong>
             <button className="btn ghost" style={{ padding: "2px 10px", fontSize: 12 }}
               onClick={() => setJobsMin(v => !v)}>{jobsMin ? "展开" : "最小化"}</button>
@@ -478,8 +597,11 @@ export default function LibraryPage() {
                       flexWrap: "wrap" }}>
                       <span style={{ fontSize: 13, minWidth: 0, overflowWrap: "anywhere" }}>
                         {j.filename || "论文"} · {label}
+                        {active && j.stage_total > 0 && j.stage_index > 0 &&
+                          ` · 步骤 ${j.stage_index}/${j.stage_total}`}
                         {j.pages_total > 0 && ` · ${j.pages_done}/${j.pages_total} 页`}
                         {j.elapsed != null && ` · ${j.elapsed}s`}
+                        {active && j.eta_seconds != null && ` · 预计还需 ${j.eta_seconds}s`}
                       </span>
                       <span className="row" style={{ gap: 6 }}>
                         {active && (
@@ -502,6 +624,12 @@ export default function LibraryPage() {
                     {j.error_code && (
                       <div style={{ fontSize: 12, color: "#b45309", marginTop: 5 }}>
                         {errorAdvice(j.error_code)}
+                        {(j.status === "failed" || j.error_code === "WORKER_LOST") && (
+                          <a href={`${apiBase()}/api/jobs/${j.job_id}/log`} target="_blank"
+                            rel="noreferrer" style={{ marginLeft: 8 }}>
+                            查看失败日志 →
+                          </a>
+                        )}
                       </div>
                     )}
                   </div>
