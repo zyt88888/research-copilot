@@ -129,10 +129,18 @@ Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/health` | 健康检查，返回 `llm` / `embedding` 状态 |
-| GET/POST | `/api/papers` | 论文列表 / 上传 PDF（自动解析、去重、建索引；批量上传由前端并发 2 篇调用并汇总结果） |
+| GET | `/api/papers` | 论文列表 |
+| POST | `/api/papers/upload` | 上传 PDF：**202 受理**，返回 `job_id` + `status_url`；解析在后台进行，`sync=true` 时同步导入 |
+| POST | `/api/papers/batch-delete` | 批量删除论文（body `{ids:[]}`，单事务，返回逐条删除计数与失败原因） |
 | GET | `/api/papers/discover?source=arxiv\|s2\|both` | arXiv / Semantic Scholar 双源在线检索 |
 | POST | `/api/papers/fetch-arxiv` | 按 arXiv id 下载 PDF 并入库（`exists` / `duplicate` / `ok` 三种状态） |
-| DELETE | `/api/papers/{id}` | 删除论文及其切片、引用 |
+| DELETE | `/api/papers/{id}?missing=error\|ignore` | 删除论文及切片/引用/译文/封面/PDF；返回 `deleted_chunks` / `deleted_refs`，`ignore` 可幂等重删 |
+| DELETE | `/api/papers` | 清空文库（需前端两步确认） |
+| GET | `/api/jobs?limit=50&status=` | 后台任务列表（跨 worker 持久化） |
+| GET | `/api/jobs/{job_id}` | 任务进度：`status` / `stage` / `progress` / `error_code` / `eta_seconds` |
+| GET | `/api/jobs/{job_id}/events` | SSE 进度推送；不可用时前端自动降级退避轮询 |
+| GET | `/api/jobs/{job_id}/log` | 失败任务的子进程 stderr 尾部（最多 200 行） |
+| DELETE | `/api/jobs/{job_id}?purge=false\|true` | 取消任务 / 清除任务记录并删除临时 PDF |
 | GET | `/api/papers/{id}/chunks` | 阅读器分页切片（含 bbox） |
 | GET | `/api/papers/{id}/export?format=md\|html&lang=both` | 整篇导出 Markdown / HTML，可附加已缓存中文译文 |
 | GET | `/api/papers/{id}/pdf` | 下载原始 PDF（保持原版式） |
@@ -155,14 +163,19 @@ Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/
 | POST | `/api/papers/{id}/drill` | 参考文献批量下钻（`limit` / `min_score` / `quality_filter` / `ref_ids`），返回后台任务 id |
 | GET | `/api/papers/drill-jobs/{job_id}` | 下钻任务进度与逐条结果 |
 | POST | `/api/papers/drill-title` | 按论文名称检索（标题相似度 ≥0.55）并下载入库 |
+| DELETE | `/api/papers/drill-jobs/{job_id}` | 取消参考文献下钻任务 |
 | GET | `/api/tracking?user_id=` | arXiv 追踪推荐列表（相关度 + 代码加分 + 用户反馈重排） |
 | POST | `/api/tracking/refresh` | 立即抓取最新论文（不传 `queries` 则按本地库自动提炼主题） |
 | POST | `/api/tracking/feedback` | 点赞 / 踩 / 取消（`vote=1/-1/0`，多用户互不影响） |
 | GET | `/api/tracking/status` | 定时任务状态、上次运行、主题词与个人反馈统计 |
 | POST | `/api/tracking/{id}/add` | 把追踪到的 arXiv 论文下载并入库 |
+| DELETE | `/api/tracking/{id}` | 删除单条追踪记录 |
+| DELETE | `/api/tracking` | 清空全部追踪记录（需前端两步确认） |
 | POST | `/api/agent/run` | Agent SSE 流：`start → plan → step_start → tool_result → token → final` |
 | GET | `/api/agent/runs?limit=30` | 执行历史列表（状态 / 耗时 / 摘要） |
 | GET/DELETE | `/api/agent/runs/{run_id}` | 回放单次 trace 与最终答案 / 删除记录 |
+| DELETE | `/api/agent/runs` | 清空 Agent 执行历史（需前端两步确认） |
+| POST | `/api/cache/clear?kind=figures\|translations\|thumbnails` | 清理派生缓存（图表 / 译文 / 缩略图，需前端两步确认） |
 | POST | `/api/compare/version-diff` | 两版正文重合度 + 章节增删 + 差异摘要 |
 
 ---

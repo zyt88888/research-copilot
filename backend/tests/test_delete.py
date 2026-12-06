@@ -114,6 +114,24 @@ def test_delete_all_on_empty_library_returns_zero(lib):
     assert store.delete_all_papers() == 0
 
 
+def test_batch_delete_returns_per_id_counts(lib):
+    """批量删除单事务完成，逐条返回计数；不存在的 id 不阻断其余删除。"""
+    pdf1 = add_paper(lib, "p1")
+    pdf2 = add_paper(lib, "p2")
+
+    results = store.batch_delete_papers(["p1", "not-exist", "p2"])
+    by_id = {r["id"]: r for r in results}
+
+    assert by_id["p1"]["ok"] and by_id["p1"]["deleted_chunks"] == 1
+    assert by_id["p1"]["deleted_refs"] == 1
+    assert by_id["p2"]["ok"]
+    assert by_id["not-exist"]["ok"] is False
+    assert by_id["not-exist"]["error"] == "论文不存在或已被删除"
+    assert store.list_papers() == []
+    assert count("chunks") == count("refs") == count("translations") == 0
+    assert not pdf1.exists() and not pdf2.exists()
+
+
 def test_delete_bumps_index_and_graph_version(lib):
     """删除后检索索引与图谱缓存必须失效。"""
     add_paper(lib, "p1")
