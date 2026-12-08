@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from ..db import get_conn
 from ..settings import EMBEDDING_DIM, UPLOAD_DIR
-from ..services import (citation_quality, dedup, drill, figures, jobs, parse_worker,
+from ..services import (citation_quality, classify, dedup, drill, figures, jobs, parse_worker,
                         pdf_parser, store)
 
 router = APIRouter(prefix="/api/papers", tags=["papers"])
@@ -118,25 +118,61 @@ def _check_cancel(job_id: str) -> None:
 
 
 @router.get("")
-def list_(request: Request):
-    """文库列表：直接返回已序列化的 JSON 字节。
+def list_(request: Request, q: str | None = None, category: str | None = None,
+          cursor: str | None = None, limit: int = 30):
+    """文库列表：瘦字段 + 关键词/分类过滤 + 游标分页。
 
-    返回 `Response` 而不是 dict，是为了绕开 FastAPI 的 `jsonable_encoder`——
-    它对 23 篇论文的嵌套结构要花 22ms，而这份响应体已经在
-    `store.list_papers_payload()` 里按版本缓存好了（见该函数注释）。
-    Content-Type 与字段结构不变，前端无感。
+    阶段 A 起返回体只含 9 个字段（id/title/category/year/num_pages/status/
+    created_at/is_scanned/has_translation），不含摘要、作者、meta——折叠列表
+    一行只显示「标题 · 分类 · 页数 · 状态」，展开时才调 `/api/papers/{id}/summary`。
 
-    支持 gzip 时直接返回预压缩字节（缓存命中即内存拷贝），不再让
-    GZipMiddleware 对每个请求做一次 level-9 压缩——那是 50 并发下
-    列表 P95 超预算的主因。
+    返回 `Response` 而不是 dict，是为了绕开 FastAPI 的 `jsonable_encoder`
+    （22ms/次），响应体已在 `store.list_papers_payload()` 里按「版本号 + 参数」
+    缓存好。支持 gzip 时直接返回预压缩字节，不再让中间件逐请求压 level-9。
+
+    参数：`q` 标题/作者模糊匹配（不区分大小写）；`category` 只接受 7 个大类的
+    key（非法值当「全部」）；`limit` 默认 30、上限 100；`cursor` 是上一页返回的
+    `next_cursor`（已展示条数的十进制串，为空表示从头开始）。
     """
     if "gzip" in (request.headers.get("accept-encoding") or "").lower():
-        return Response(content=store.list_papers_gzip(),
+        return Response(content=store.list_papers_gzip(q, category, limit, cursor),
                         media_type="application/json",
                         headers={"Content-Encoding": "gzip",
                                  "Vary": "Accept-Encoding"})
-    return Response(content=store.list_papers_payload(),
+    return Response(content=store.list_papers_payload(q, category, limit, cursor),
                     media_type="application/json")
+
+
+@router.get("/categories")
+def list_categories():
+    """分类字典：前端筛选条直接按这个渲染，避免前后端各写一份中文名。"""
+    return {"categories": [{"key": k, "label": v}
+                           for k, v in classify.CATEGORY_LABELS.items()]}
+
+
+@router.get("/{paper_id}/summary")
+def paper_summary(paper_id: str):
+    """折叠行展开时调用：摘要、作者、venue、封面、TOC 前 10 条、分类来源。"""
+    data = store.paper_summary(paper_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="论文不存在")
+    return data
+
+
+@router.patch("/{paper_id}/category")
+def update_category(paper_id: str, payload: dict):
+    """手动改分类：source 置 manual，之后重跑分类（含重新解析）不会覆盖。"""
+    category = str((payload or {}).get("category") or "")
+    if category not in classify.CATEGORY_LABELS:
+        raise HTTPException(status_code=400,
+                            detail="分类只能是：" + "、".join(classify.CATEGORIES))
+    if not store.paper_meta(paper_id, columns="id"):
+        raise HTTPException(status_code=404, detail="论文不存在")
+    classify.set_manual(paper_id, category)
+    store.bump_graph_version()
+    store.reset_list_cache()
+    return {"ok": True, "paper_id": paper_id, "category": category,
+            "category_source": "manual"}
 
 
 @router.get("/stats")
@@ -333,9 +369,21 @@ def download_original_pdf(paper_id: str):
 
 
 @router.get("/{paper_id}/chunks")
-def get_chunks(paper_id: str, kinds: str | None = None):
+def get_chunks(paper_id: str, kinds: str | None = None, from_page: int = 1,
+               to_page: int | None = None):
+    """按页区间取正文块，默认 20 页一片。
+
+    全量拉取在 541 页那篇上是 3248 个 paragraph + 295 个 caption：JSON 上兆，
+    浏览器解析会卡住首屏。读者页改成滚到哪拉到哪，`total_pages` 用来判断是否还有下一页。
+    `to_page` 不传时取 `from_page + 19`，兼容老调用方式（老前端只关心 paper_id）。
+    """
     kind_list = tuple(k.strip() for k in kinds.split(",")) if kinds else None
-    return {"paper_id": paper_id, "chunks": store.chunks_of(paper_id, kind_list)}
+    if to_page is None:
+        to_page = from_page + 19
+    page = store.chunks_page(paper_id, from_page, to_page, kind_list)
+    if page is None:
+        raise HTTPException(status_code=404, detail="论文不存在")
+    return page
 
 
 @router.get("/{paper_id}/refs")
@@ -418,7 +466,8 @@ def job_commit(job_id: str, overwrite_id: str | None = Form(None),
     if not save_path.is_file():
         raise HTTPException(status_code=410, detail="临时文件已清理，请重新上传")
     parsed = pdf_parser.parse_pdf(save_path, filename=job["filename"])
-    store.save_paper(parsed, str(save_path), job["paper_id"], overwrite_id=overwrite_id)
+    store.save_paper(parsed, str(save_path), job["paper_id"],
+                     overwrite_id=overwrite_id, category=_classify_parsed(parsed))
     threading.Thread(target=_async_enrich, args=(overwrite_id or job["paper_id"],),
                      daemon=True).start()
     jobs.update(job_id, status="done", stage="done", stage_label="已入库",
@@ -474,6 +523,22 @@ def upload(file: UploadFile = File(...), overwrite_id: str | None = Form(None),
     })
 
 
+def _classify_parsed(parsed: dict) -> dict:
+    """入库分类：标题 + 摘要 + 前 3 个章节标题，不把全文喂给 LLM。
+
+    分类绝不允许把入库搞挂：`classify_text` 内部已兜住 LLM 异常并降级到规则，
+    这里再包一层，是为了防止规则表本身出问题（比如关键词表被改坏）时任务卡在
+    `classifying`——最坏情况退回 other，论文照样入库。
+    """
+    try:
+        return classify.classify_text(
+            parsed.get("title") or "", parsed.get("abstract") or "",
+            classify.sections_of(parsed.get("chunks")))
+    except Exception:
+        return {"category": "other", "source": "rule", "confidence": 0.0,
+                "reason": "分类异常，退回其他"}
+
+
 def _ingest_sync(save_path: Path, name: str, pid: str,
                  overwrite_id: str | None, force: bool) -> dict:
     parsed = pdf_parser.parse_pdf(save_path, filename=name)
@@ -489,7 +554,8 @@ def _ingest_sync(save_path: Path, name: str, pid: str,
                 "arxiv_id": parsed.get("arxiv_id"),
             },
         }
-    store.save_paper(parsed, str(save_path), pid, overwrite_id=overwrite_id)
+    store.save_paper(parsed, str(save_path), pid, overwrite_id=overwrite_id,
+                     category=_classify_parsed(parsed))
     threading.Thread(target=_async_enrich, args=(pid,), daemon=True).start()
     return {
         "status": "ok", "paper_id": pid, "title": parsed["title"],
@@ -597,9 +663,15 @@ def _run_job(job_id: str, claimed: dict | None = None) -> None:
                                 "suggestion": dup.get("suggestion")})
             return
 
+        # 分类在 embedding 之前：此时只读标题/摘要/章节，几百毫秒内完成，
+        # 用户看到进度条从「去重」走到「自动分类」再进「生成向量」。
+        _stage(job_id, "classifying")
+        category = _classify_parsed(parsed)
+
         # save_paper 在 embed_texts / 写库两个真实动作前回调，上报 embedding、indexing
         store.save_paper(parsed, job["save_path"], job["paper_id"],
-                         on_phase=lambda code: _stage(job_id, code))
+                         on_phase=lambda code: _stage(job_id, code),
+                         category=category)
         _stage(job_id, "enriching", heartbeat_at=jobs._now())
         threading.Thread(target=_async_enrich, args=(job["paper_id"],),
                          daemon=True).start()

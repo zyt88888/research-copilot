@@ -55,6 +55,10 @@ CREATE TABLE IF NOT EXISTS papers (
     minhash TEXT,
     status TEXT DEFAULT 'ready',
     meta TEXT DEFAULT '{}',
+    category TEXT DEFAULT 'other',
+    category_source TEXT DEFAULT 'rule',
+    category_confidence REAL DEFAULT 0,
+    is_scanned INTEGER DEFAULT 0,
     created_at TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS chunks (
@@ -199,6 +203,10 @@ CREATE TABLE IF NOT EXISTS papers (
     minhash TEXT,
     status TEXT DEFAULT 'ready',
     meta JSONB DEFAULT '{{}}'::jsonb,
+    category TEXT DEFAULT 'other',
+    category_source TEXT DEFAULT 'rule',
+    category_confidence REAL DEFAULT 0,
+    is_scanned INTEGER DEFAULT 0,
     created_at TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS chunks (
@@ -471,11 +479,22 @@ def init_db() -> None:
                 "ALTER TABLE runs ADD COLUMN finished_at TEXT",
                 "ALTER TABLE runs ADD COLUMN duration_ms INTEGER",
                 "ALTER TABLE runs ADD COLUMN status TEXT DEFAULT 'done'",
+                # 阶段 A（用户体系与文库改造）：分类三列 + 扫描页标记。
+                # is_scanned 以前只能从 meta.page_flags 推导，列表接口为了它
+                # 得把整份页面几何读出来——落成独立列后列表不再碰 meta。
+                "ALTER TABLE papers ADD COLUMN category TEXT DEFAULT 'other'",
+                "ALTER TABLE papers ADD COLUMN category_source TEXT DEFAULT 'rule'",
+                "ALTER TABLE papers ADD COLUMN category_confidence REAL DEFAULT 0",
+                "ALTER TABLE papers ADD COLUMN is_scanned INTEGER DEFAULT 0",
             ):
                 try:
                     conn.execute(stmt)
                 except sqlite3.OperationalError:
                     pass
+            # 索引必须在补列之后建：老库的 papers 还没有 category 列，
+            # 把这条写进 SCHEMA_SQLITE 会在 executescript 阶段就报 no such column。
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_papers_category "
+                         "ON papers(category)")
             conn.execute("UPDATE runs SET status='interrupted' WHERE status='running'")
         return
 
@@ -509,6 +528,17 @@ def _init_pg_schema(pool) -> None:
             conn.raw.execute(stmt)
     with get_conn() as conn:
         conn.execute("UPDATE runs SET status='interrupted' WHERE status='running'")
+        # 阶段 A 新增列：老库要补列，新库 CREATE TABLE 里已有，IF NOT EXISTS 幂等。
+        for stmt in (
+            "ALTER TABLE papers ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'other'",
+            "ALTER TABLE papers ADD COLUMN IF NOT EXISTS category_source TEXT DEFAULT 'rule'",
+            "ALTER TABLE papers ADD COLUMN IF NOT EXISTS category_confidence REAL DEFAULT 0",
+            "ALTER TABLE papers ADD COLUMN IF NOT EXISTS is_scanned INTEGER DEFAULT 0",
+        ):
+            conn.raw.execute(stmt)
+        # 分类筛选条按 category 过滤，文库上百篇时也不该全表扫
+        conn.raw.execute(
+            "CREATE INDEX IF NOT EXISTS idx_papers_category ON papers(category)")
         # content_hash 索引：按数据现状自适应。历史重复库用普通索引（去重后
         # 重新 init_db 会自动升级为唯一索引），无重复则建唯一索引防再次污染。
         dup = conn.raw.execute(

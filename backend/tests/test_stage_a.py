@@ -1,0 +1,195 @@
+"""阶段 A 验收：文库折叠（列表瘦身 + 分页 + summary + chunks 分片）与自动分类。
+
+这一阶段改的是**契约**：`GET /api/papers` 的字段集从 12 个收到 9 个，
+`GET /api/papers/{id}/chunks` 从「一次全量」改成「按页区间」。
+契约变了就必须有测试锁住，否则前端按新契约写的代码会被旧响应悄悄打穿。
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from app import db, settings  # noqa: E402
+from app.main import app  # noqa: E402
+from app.services import classify, store  # noqa: E402
+
+# 列表接口只允许出现这些字段（见 store._LIST_FIELDS 与 has_translation）
+LIST_KEYS = {"id", "title", "category", "year", "num_pages", "status",
+             "created_at", "is_scanned", "has_translation"}
+
+
+@pytest.fixture()
+def stageadb(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    (data / "uploads").mkdir(parents=True)
+    monkeypatch.setattr(db, "DB_PATH", str(data / "app.db"))
+    monkeypatch.setattr(settings, "DATA_DIR", data)
+    db.init_db()
+    store.reset_list_cache()
+    store._cache.clear()
+    return data
+
+
+def _insert(pid: str, title: str, category: str = "other",
+            num_pages: int = 1, created: str = "2026-12-08T00:00:00",
+            abstract: str = "") -> None:
+    db.execute(
+        "INSERT INTO papers (id,title,authors,year,venue,abstract,num_pages,"
+        "content_hash,category,created_at,status) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (pid, title, json.dumps(["A"]), 2026, "Test", abstract, num_pages,
+         f"h_{pid}", category, created, "ready"))
+
+
+def _chunks(pid: str, pages: int) -> None:
+    rows = []
+    for page in range(1, pages + 1):
+        rows.append((f"{pid}:c{page}", pid, page, "[]", "Intro", 0,
+                     "paragraph", f"page {page} text", page))
+    with db.get_conn() as conn:        conn.executemany(
+            "INSERT INTO chunks (id,paper_id,page,bbox,section,level,kind,text,seq) "
+            "VALUES (?,?,?,?,?,?,?,?,?)", rows)
+
+
+# ---------------------------------------------------------------- 列表契约
+def test_list_returns_slim_fields_only(stageadb):
+    _insert("p1", "Attention Is All You Need", "nlp", num_pages=15)
+    _insert("p2", "Swin Transformer", "cv", num_pages=20)
+    client = TestClient(app)
+    body = client.get("/api/papers").json()
+
+    assert body["total"] == 2
+    assert body["limit"] == 30
+    assert body["next_cursor"] is None
+    row = body["papers"][0]
+    assert set(row) == LIST_KEYS, f"列表多回了字段：{set(row) - LIST_KEYS}"
+    # 这些大字段绝不能再出现在列表里（阶段 A 的核心目的）
+    for gone in ("meta", "page_flags", "toc", "abstract", "authors"):
+        assert gone not in row
+    assert isinstance(row["is_scanned"], bool)
+
+
+def test_list_pagination_and_category_filter(stageadb):
+    for i in range(5):
+        _insert(f"p{i}", f"论文 {i}", "nlp" if i < 3 else "cv",
+                created=f"2026-12-0{i + 1}T00:00:00")
+    client = TestClient(app)
+
+    first = client.get("/api/papers?limit=2").json()
+    assert len(first["papers"]) == 2 and first["next_cursor"] == "2"
+    second = client.get(f"/api/papers?limit=2&cursor={first['next_cursor']}").json()
+    assert len(second["papers"]) == 2
+    assert {p["id"] for p in first["papers"]} & {p["id"] for p in second["papers"]} == set()
+
+    nlp = client.get("/api/papers?category=nlp").json()
+    assert nlp["total"] == 3 and all(p["category"] == "nlp" for p in nlp["papers"])
+
+    # 非法分类当成「全部」，不能变成空文库
+    bogus = client.get("/api/papers?category=not-a-category").json()
+    assert bogus["total"] == 5
+
+    hit = client.get("/api/papers?q=论文 3").json()
+    assert [p["id"] for p in hit["papers"]] == ["p3"]
+
+
+def test_list_limit_is_capped(stageadb):
+    for i in range(3):
+        _insert(f"p{i}", f"t{i}")
+    body = TestClient(app).get("/api/papers?limit=999").json()
+    assert body["limit"] == 100
+
+
+# ---------------------------------------------------------------- 展开与分片
+def test_summary_endpoint_returns_expand_fields(stageadb):
+    _insert("p1", "BERT", "nlp", num_pages=12,
+            abstract="x" * 500)
+    r = TestClient(app).get("/api/papers/p1/summary")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["title"] == "BERT"
+    assert body["authors"] == ["A"]
+    assert body["abstract_short"] == "x" * 200
+    assert body["cover_url"] == "/api/thumbnails/p1"
+    assert body["category"] == "nlp" and body["category_source"] == "rule"
+    assert 404 == TestClient(app).get("/api/papers/nope/summary").status_code
+
+
+def test_chunks_are_paged_by_page_range(stageadb):
+    _insert("p1", "长文", num_pages=45)
+    _chunks("p1", 45)
+    client = TestClient(app)
+
+    first = client.get("/api/papers/p1/chunks").json()
+    assert first["from_page"] == 1 and first["to_page"] == 20
+    assert first["total_pages"] == 45 and first["has_more"] is True
+    assert len(first["chunks"]) == 20
+
+    mid = client.get("/api/papers/p1/chunks?from_page=21&to_page=40").json()
+    assert mid["from_page"] == 21 and len(mid["chunks"]) == 20
+
+    tail = client.get("/api/papers/p1/chunks?from_page=41").json()
+    assert tail["has_more"] is False and len(tail["chunks"]) == 5
+    assert 404 == client.get("/api/papers/nope/chunks").status_code
+
+
+# ---------------------------------------------------------------- 分类
+def test_rule_classify_is_deterministic_and_explainable():
+    cases = [
+        ("Attention Is All You Need", "nlp"),
+        ("An Image is Worth 16x16 Words: Transformers for Image Recognition", "cv"),
+        ("Swin Transformer: Hierarchical Vision Transformer", "cv"),
+        ("Deep Learning", "ai_ml"),
+        ("End-to-End Object Detection with Transformers", "cv"),
+    ]
+    for title, want in cases:
+        got = classify.rule_classify(title, "")
+        assert got["category"] == want, f"{title} → {got}"
+        assert got["reason"], "必须给出可排查的理由"
+        # 同一输入重复分类必须完全一致（规则表按固定顺序遍历）
+        assert classify.rule_classify(title, "") == got
+    empty = classify.rule_classify("", "")
+    assert empty["category"] == "other" and empty["confidence"] <= 0.3
+
+
+def test_manual_category_is_never_overwritten(stageadb):
+    _insert("p1", "Attention Is All You Need", "nlp")
+    assert classify.set_manual("p1", "other")
+    res = classify.classify_paper("p1")
+    assert res["category"] == "nlp"          # 算出来是 nlp
+    assert res["applied"] is False           # 但不写库
+    row = db.query("SELECT category, category_source FROM papers WHERE id=?",
+                   ("p1",))[0]
+    assert row["category"] == "other" and row["category_source"] == "manual"
+
+    # --force 才允许覆盖
+    forced = classify.classify_paper("p1", force=True)
+    assert forced["applied"] is True
+
+
+def test_patch_category_endpoint(stageadb):
+    _insert("p1", "某论文", "other")
+    client = TestClient(app)
+
+    bad = client.patch("/api/papers/p1/category", json={"category": "量子计算"})
+    assert bad.status_code == 400
+    assert 404 == client.patch("/api/papers/nope/category",
+                               json={"category": "nlp"}).status_code
+
+    ok = client.patch("/api/papers/p1/category", json={"category": "hci"})
+    assert ok.status_code == 200 and ok.json()["category_source"] == "manual"
+    listed = client.get("/api/papers").json()["papers"][0]
+    assert listed["category"] == "hci"
+    assert 404 == client.get("/api/papers/nope/chunks").status_code
+
+
+def test_classify_never_raises_when_llm_unavailable(monkeypatch):
+    """LLM 不可用时必须走规则，不能抛异常把入库卡在 classifying。"""
+    monkeypatch.setattr(classify.llm, "is_available", lambda: False)
+    got = classify.classify_text("Attention Is All You Need", "")
+    assert got["category"] == "nlp" and got["source"] == "rule"

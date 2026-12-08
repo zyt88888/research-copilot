@@ -66,7 +66,12 @@ def test_list_payload_is_cached_and_invalidated_on_write(stage4db):
 
 
 def test_list_endpoint_returns_prebuilt_json(stage4db):
-    """列表接口直接返回预序列化字节，字段结构与旧版一致。"""
+    """列表接口直接返回预序列化字节。
+
+    阶段 A 把字段集从「12 个 + page_flags/toc」收到 9 个瘦字段：折叠列表一行
+    只显示标题/分类/页数/状态，作者与摘要要等展开行时由 /summary 再取。
+    这里锁住新契约——多回字段等于把阶段 A 的优化又还回去了。
+    """
     _insert("p1", "中文标题不该被转义")
     client = TestClient(app)
     r = client.get("/api/papers")
@@ -75,9 +80,10 @@ def test_list_endpoint_returns_prebuilt_json(stage4db):
     body = r.json()
     assert [p["id"] for p in body["papers"]] == ["p1"]
     row = body["papers"][0]
-    # 阶段 3 拆分出的字段仍在，整份 meta 不再回传
-    assert row["page_flags"] == {} and row["toc"] == [] and row["is_scanned"] is False
-    assert "meta" not in row
+    assert set(row) == {"id", "title", "category", "year", "num_pages", "status",
+                        "created_at", "is_scanned", "has_translation"}
+    for gone in ("meta", "page_flags", "toc", "abstract", "authors"):
+        assert gone not in row
     # ensure_ascii=False：中文在原始字节里就是中文，不是 \uXXXX
     assert "中文标题" in r.text
 

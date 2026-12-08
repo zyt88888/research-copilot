@@ -36,6 +36,7 @@ STAGES = (
     "parsing:ocr",         # OCR 识别扫描页
     "parsing:tables",      # 整理表格/公式块
     "dedup",               # 语义去重与版本比对
+    "classifying",         # 自动归类到 7 个大类之一
     "embedding",           # 生成语义向量
     "indexing",            # 写入分块与向量索引
     "enriching",           # 补全论文元数据
@@ -49,6 +50,7 @@ STAGE_LABELS = {
     "parsing:ocr": "OCR 识别扫描页",
     "parsing:tables": "整理表格与公式块",
     "dedup": "语义去重与版本比对",
+    "classifying": "自动分类",
     "embedding": "生成语义向量",
     "indexing": "写入分块与向量索引",
     "enriching": "补全论文元数据",
@@ -60,7 +62,8 @@ STAGE_LABELS = {
 # 每个阶段的进度基准（0-100）。解析阶段 8→78 由真实页数插值覆盖。
 STAGE_PROGRESS = {
     "uploaded": 0, "hashing": 5, "parsing:layout": 8, "parsing:text": 10,
-    "parsing:ocr": 10, "parsing:tables": 78, "dedup": 84, "embedding": 88,
+    "parsing:ocr": 10, "parsing:tables": 78, "dedup": 84,
+    "classifying": 86, "embedding": 88,
     "indexing": 92, "enriching": 98, "done": 100,
 }
 

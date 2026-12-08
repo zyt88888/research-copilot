@@ -27,9 +27,12 @@ from app.api import papers as papers_api  # noqa: E402
 from app.services import jobs as jobs_svc  # noqa: E402
 from app.services import store  # noqa: E402
 
+# 阶段 A（用户体系与文库改造）在 dedup 与 embedding 之间插入了 "classifying"：
+# 分类只读标题/摘要/章节，必须在 embedding 之前完成，否则入库后还要再跑一遍。
 EXPECTED_STAGES = (
     "uploaded", "hashing", "parsing:layout", "parsing:text", "parsing:ocr",
-    "parsing:tables", "dedup", "embedding", "indexing", "enriching", "done",
+    "parsing:tables", "dedup", "classifying", "embedding", "indexing",
+    "enriching", "done",
 )
 
 
@@ -166,7 +169,7 @@ def test_public_view_exposes_stage_and_eta_fields(stage3db):
     view = jobs_svc.public(jobs_svc.get(jid))
     assert view["stage_code"] == "parsing:tables"
     assert view["stage_index"] == 6
-    assert view["stage_total"] == 11
+    assert view["stage_total"] == 12
     assert view["stages"] == list(EXPECTED_STAGES)
     assert isinstance(view["eta_seconds"], int) and view["eta_seconds"] > 0
     assert view["status_url"] == f"/api/jobs/{jid}"
