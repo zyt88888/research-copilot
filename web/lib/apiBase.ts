@@ -1,23 +1,23 @@
 /**
- * 后端地址解析（浏览器运行时）。
+ * 后端地址解析。
  *
- * 为什么不能在构建时直接硬编码：Docker Desktop 只把 8000 端口发布在 IPv4 上，
- * 浏览器访问 http://localhost:8000 会先解析到 ::1 然后长时间挂起——
- * 表现就是「论文列表一直转圈」「一直在检索」「选不了论文」。
+ * 阶段 C 起**恒定返回空串**，所有请求都走相对路径（`/api/...`），由
+ * `app/api/[...path]/route.ts` 同源代理到后端。原因见那个文件的注释：
+ * cookie 是 `SameSite=Lax`，`localhost:3000` → `127.0.0.1:8000` 属于跨站，
+ * 浏览器不会带 cookie，登录态根本存不住。
  *
- * 规则：
- * - 显式配置了非本机地址（公网/远程部署）→ 直接用配置值；
- * - 本机访问 → http://127.0.0.1:8000（强制 IPv4）；
- * - 局域网/手机访问 → http://<当前主机名>:8000（后端端口直接发布在宿主上）。
+ * 为什么保留这个函数而不是把 50 处调用全删掉：
+ * - 调用点里既有 `fetch`，也有 `<img src>`、`<a href>`（图片、PDF、导出），
+ *   它们本来就在拼 `apiBase()`；统一返回 `""` 后天然同源，不必逐个分辨
+ *   哪个该改、哪个漏了；
+ * - 万一将来要做「前端独立域名 + 后端独立域名」的部署，只要在这里返回
+ *   绝对地址即可，调用点不用动。
+ *
+ * 历史背景（仍然有效）：Docker Desktop 只把 8000 端口发布在 IPv4 上，
+ * 浏览器访问 `http://localhost:8000` 会先解析到 `::1` 然后长时间挂起，
+ * 表现为「列表一直转圈」「一直在检索」。所以任何回退到绝对地址的分支
+ * 都必须用 `127.0.0.1`，绝不能用 `localhost`。
  */
-const ENV_BASE = (process.env.NEXT_PUBLIC_BACKEND || "").replace(/\/+$/, "");
-const IS_LOCAL = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
-
 export function apiBase(): string {
-  if (ENV_BASE && !IS_LOCAL.test(ENV_BASE)) return ENV_BASE;
-  if (typeof window !== "undefined" && window.location?.hostname) {
-    const host = window.location.hostname;
-    return `http://${host === "localhost" ? "127.0.0.1" : host}:8000`;
-  }
-  return "http://127.0.0.1:8000";
+  return "";
 }

@@ -34,6 +34,10 @@ export async function apiFetch(
       ...init,
       signal: ctrl.signal,
       cache: init.cache ?? "no-store",
+      // 会话 token 只在 httpOnly cookie 里，必须显式带上。
+      // 同源请求默认就会带（same-origin），这里写成 include 是为了兜底
+      // 「前端与后端不同域名」的部署；同源时它不会带来任何副作用。
+      credentials: init.credentials ?? "include",
     });
   } catch (e) {
     if (ctrl.signal.aborted) {
@@ -100,6 +104,7 @@ export function subscribeJobEvents(
     try {
       const r = await fetch(`${apiBase()}/api/jobs/${jobId}/events`, {
         signal: ctrl.signal, cache: "no-store",
+        credentials: "include",
         headers: { Accept: "text/event-stream" },
       });
       if (!r.ok || !r.body) throw new Error(`SSE HTTP ${r.status}`);
