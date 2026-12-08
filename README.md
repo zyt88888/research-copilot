@@ -119,6 +119,23 @@ Windows 可直接双击 `启动.bat` 与 `启动前端.bat`。
 
 > 注意：后端必须在 `backend` 目录下以 `app.main:app` 启动；在 `backend` 里新建 `main.py` 再跑 `uvicorn main:app` 只会得到一个空壳服务。
 
+**阶段 B 起需要先登录才能看到文库**。演示库随包的 23 篇论文归属在不可登录的系统账号
+`legacy@local` 下，所以初次启动看到的文库是空的。把它们的归属转到一个能登录的账号上：
+
+```bash
+cd backend
+# 建演示账号并接管全部存量；密码会随机生成并打印一次
+python scripts/migrate_add_users.py --owner demo@local --create --take-over-legacy
+# 想把存量挂到自己已注册的账号上（先在界面注册）：
+python scripts/migrate_add_users.py --owner you@example.com --take-over-legacy
+```
+
+只想离线看数据、不关心账号时，也可以直接用脚本读库：
+
+```bash
+python scripts/acceptance.py      # 检索/图谱/去重等离线自检，不需要登录
+```
+
 ---
 
 ## 4. 配置项（`backend/.env`）
@@ -596,6 +613,23 @@ python scripts/migrate_add_users.py                    # 落库
 再跑一次输出「待归属行数」全 0，确认幂等。`legacy@local` 的 `password_hash` 是
 `!disabled` 哨兵，密码校验恒失败——它的作用是「别让老数据变成孤儿」，不是给人登录的。
 要把存量挂到真实账号上：`python scripts/migrate_add_users.py --owner you@example.com`。
+
+演示/评测时还需要一步「接管」：第一次迁移已经把存量挂给 `legacy@local` 了，再跑
+`--owner` 只会看到「待归属 0 行」。`--take-over-legacy` 负责第二种搬法
+（把已归属 legacy 的数据整体转给目标账号），可以配合 `--create` 一条命令建号：
+
+```
+$ python scripts/migrate_add_users.py --owner demo@local --create --take-over-legacy
+待归属行数：全部 0
+已创建账号 demo@local（id=87ea22d2…）
+  初始密码：Demofb4e8c!2       ← 只显示这一次
+已把 legacy@local 名下的 10985 行转给 demo@local
+剩余未归属：0
+用 demo@local 登录后即可在自己的文库看到这批文献。
+```
+
+实测该账号登录后 `/api/papers` 返回 23 篇、`/stats` 为 23、任意一篇的
+`/summary` 与 `/chunks?from_page=1`（79 块）均正常。
 
 越权用例（`backend/tests/test_authz.py`）从 OpenAPI 路径表**实时**取全部 77 个接口，
 非公开的逐个断言「无 cookie 401 / 伪造 cookie 401」，再用两个用户跑 18 条论文类 +

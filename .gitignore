@@ -36,6 +36,9 @@ data/thumbnails/
 # 压测临时库与解析产物（阶段4）：克隆库、上传的样本 PDF 跑完即弃
 data/loadtest/
 data/loadtest_base/
+# demo_e2e.py 用的独立运行目录（RC_DATA=... 指向它，跑完即弃）
+data/demo_run/
+data/demo_run*/
 # locust 原始 CSV / 服务端访问日志体积大且可复现，不入库；
 # load_*.json（每轮汇总）与 report_*.md 是验收证据，保留提交
 data/reports/locust_*

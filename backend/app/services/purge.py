@@ -5,9 +5,11 @@
 2. 应用启动时扫一次过期游客；
 3. 每 10 分钟的后台线程再扫一次（用户直接关浏览器不发登出请求时兜底）。
 
-清理顺序是「先数据行、后磁盘目录」：先删行的话，即使后面 rmtree 失败，最坏也只是
-留下一个没人引用的孤儿目录（运维可手动删）；反过来先删文件、后删行，中途失败就会
-留下指向不存在文件的论文行——那才是用户能看到、又打不开的脏数据。
+清理顺序是「业务行 → 磁盘目录 → 用户行」：业务行先删（用户立刻看不到任何数据），
+然后删文件，最后才删用户行。用户行留到最后是为了「文件没删干净」时还能知道那个
+目录属于谁——下一轮扫描会再试，删早了就只剩一个无人认领的孤儿目录。
+反过来先删文件后删行的话，中途失败会留下指向不存在文件的论文行，那是用户能看到
+又打不开的脏数据，比孤儿目录更糟。
 
 `track_runs` 也必须删：它记的是 arXiv 追踪的每轮运行日志，带 user_id，漏掉就等于
 把游客的检索主题留在了库里。
@@ -17,6 +19,7 @@ from __future__ import annotations
 import logging
 import shutil
 import threading
+from pathlib import Path
 
 from .. import db
 from ..auth import is_past
@@ -33,8 +36,42 @@ _lock = threading.Lock()
 _INTERVAL_S = 600
 
 
+def _rmtree_with_retry(d: Path, delays: tuple[float, ...] = (0.0, 0.2, 0.5, 1.0)) -> bool:
+    """删整个目录，带退避重试，返回是否删干净。
+
+    为什么要重试：`rmtree` 失败并不都是「权限配错了」，更多是一次性占位——
+    上传的原件可能刚被解析子进程的 PyMuPDF 句柄放掉、杀软正在扫描、或者
+    目录里刚写进一个缩略图。这类情况退避重试几次就能过。
+
+    这里刻意不用 `ignore_errors=True`：它会把「为什么没删掉」一起吞掉，只剩
+    一个 `files:false` 让人猜。改为逐次捕获并把最后一次异常打出来——排查时
+    能直接看到是 WinError 32（占用）还是 EACCES（权限）。
+    """
+    import time
+
+    last: OSError | None = None
+    for wait in delays:
+        if wait:
+            time.sleep(wait)
+        if not d.exists():
+            return True
+        try:
+            shutil.rmtree(d)
+        except OSError as exc:
+            last = exc
+    if d.exists():
+        log.error("目录删除失败 dir=%s err=%r", d, last)
+        return False
+    return True
+
+
 def purge_user(user_id: str, drop_user_row: bool = True) -> dict:
-    """清空一个用户的全部数据：磁盘目录 + 业务表 + 会话 + 用户行。"""
+    """清空一个用户的全部数据：业务表 + 会话 + 磁盘目录 + 进程内缓存。
+
+    `drop_user_row=False` 用于「文件没删干净」的情形：保留用户行并把它标成
+    已过期，下一轮 `purge_expired_guests()` 会再试一次。行删早了就再也没人
+    知道那个目录属于谁了。
+    """
     if not user_id:
         return {"papers": 0, "chunks": 0, "files": False}
     counts: dict[str, int] = {}
@@ -43,17 +80,26 @@ def purge_user(user_id: str, drop_user_row: bool = True) -> dict:
             cur = conn.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
             counts[table] = cur.rowcount or 0
         conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
-        if drop_user_row:
-            conn.execute("DELETE FROM users WHERE id=?", (user_id,))
-    # 磁盘：整个 data/users/{id} 目录（含 uploads / thumbnails / figures）
+    # 磁盘：整个 data/users/{id} 目录（含 uploads / thumbnails / figures / artifacts）
     removed = False
     try:
         d = user_dir(user_id)
-        if d.exists():
-            shutil.rmtree(d, ignore_errors=True)
-            removed = not d.exists()
+        removed = _rmtree_with_retry(d)
+        if not removed:
+            log.error("用户目录未能删净（可能有进程仍持有文件句柄）user=%s dir=%s",
+                      user_id, d)
     except OSError as exc:
         log.warning("清理用户目录失败 user=%s detail=%s", user_id, exc)
+
+    if drop_user_row:
+        with db.get_conn() as conn:
+            if removed:
+                conn.execute("DELETE FROM users WHERE id=?", (user_id,))
+            else:
+                # 留着行、把过期时间打到过去：靠后台扫描再试，而不是留下孤儿目录
+                conn.execute(
+                    "UPDATE users SET expires_at=?, is_active=? WHERE id=?",
+                    ("2020-01-01T00:00:00+00:00", db.as_bool(False), user_id))
 
     # 进程内缓存必须一起失效，否则「删完还能搜到」——缓存里存的是别人的正文
     from . import store

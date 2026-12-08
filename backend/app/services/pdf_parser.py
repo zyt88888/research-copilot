@@ -368,7 +368,24 @@ def _blocks_text(blocks) -> str:
 
 
 def _extract(path: Path, filename: str, on_progress=None) -> dict:
+    """打开 PDF 后立刻交给 `_extract_doc`，保证句柄一定关闭。
+
+    原来这里是 `doc = fitz.open(path)` 之后一路不关：解析跑在常驻的
+    ProcessPool worker 里，Document 会活到进程被回收为止，期间 Windows 上
+    文件处于被占用状态——游客退出时清理目录就可能删不掉他上传的原件，
+    也就是硬约束 7「游客数据必须真删」在磁盘这一侧埋了个隐患。
+    """
     doc = fitz.open(path)
+    try:
+        return _extract_doc(doc, path, filename, on_progress)
+    finally:
+        try:
+            doc.close()
+        except Exception:  # 关闭失败不该覆盖真正的解析结果
+            pass
+
+
+def _extract_doc(doc, path: Path, filename: str, on_progress=None) -> dict:
     meta = doc.metadata or {}
     pages_meta: list[dict] = []
     all_pages: list[list[dict]] = []

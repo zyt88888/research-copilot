@@ -193,6 +193,61 @@ def test_guest_cannot_change_password(gdb):
     assert "游客" in r.json()["detail"]
 
 
+def test_purge_retries_transient_file_lock(gdb, monkeypatch):
+    """Windows 上句柄没释放时 rmtree 会失败——必须重试，而不是留下 PDF。
+
+    实测来源：演示脚本里游客退出时 3 个 PDF 全部删除失败（ProcessPool 的常驻
+    worker 还开着文件），几秒后手动删又能成功。若直接 ignore_errors 收工，
+    磁盘上就会长期残留游客上传的原件。
+    """
+    import shutil as shutil_mod
+
+    from app.services import purge as purge_mod
+
+    _, user = _login_guest()
+    uid = user["id"]
+    _seed_paper(uid)
+    real_rmtree = shutil_mod.rmtree
+    attempts = {"n": 0}
+
+    def flaky(path, ignore_errors=False, **kw):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            return  # 第一次「失败」：什么都不做，模拟句柄占用
+        return real_rmtree(path, ignore_errors=ignore_errors, **kw)
+
+    monkeypatch.setattr(purge_mod.shutil, "rmtree", flaky)
+    out = purge.purge_user(uid)
+    assert attempts["n"] >= 2, "第一次删除失败后必须重试"
+    assert out["files"] is True
+    assert not (settings.USERS_DIR / uid).exists()
+
+
+def test_purge_keeps_user_row_when_files_cannot_be_removed(gdb, monkeypatch):
+    """删不干净时不能把用户行删掉：否则目录成了孤儿，后台扫描再也找不到它。"""
+    from app.services import purge as purge_mod
+
+    _, user = _login_guest()
+    uid = user["id"]
+    _seed_paper(uid)
+
+    real = purge_mod._rmtree_with_retry
+    monkeypatch.setattr(purge_mod, "_rmtree_with_retry", lambda d, **kw: False)
+    out = purge.purge_user(uid)
+    assert out["files"] is False
+    # 业务数据已清，目录还在
+    assert _count("papers", uid) == 0
+    assert (settings.USERS_DIR / uid).exists()
+    rows = db.query("SELECT is_guest, expires_at FROM users WHERE id=?", (uid,))
+    assert rows, "用户行不能删，否则目录无人认领"
+
+    # 句柄释放后（恢复真实删除）下一轮扫描应当把它收干净
+    monkeypatch.setattr(purge_mod, "_rmtree_with_retry", real)
+    assert purge.purge_expired_guests() == 1
+    assert not (settings.USERS_DIR / uid).exists()
+    assert db.query("SELECT 1 FROM users WHERE id=?", (uid,)) == []
+
+
 def test_guest_notice_mentions_retention(gdb):
     client = TestClient(app)
     r = client.post("/api/auth/guest")
