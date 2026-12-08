@@ -1,6 +1,7 @@
 ﻿"use client";
 import { apiBase } from "../lib/apiBase";
 import { apiFetch, apiJson, errorMessage, errorAdvice, subscribeJobEvents } from "../lib/http";
+import { caps } from "../lib/compat";
 import ConfirmDanger from "../components/ConfirmDanger";
 import { useEffect, useState, useRef } from "react";
 import { Empty, ErrorState, Skeleton } from "../components/State";
@@ -205,6 +206,10 @@ export default function LibraryPage() {
   const [dup, setDup] = useState<any>(null);
   const [diff, setDiff] = useState<any>(null);
   const [drag, setDrag] = useState(false);
+  // 触摸设备不支持 HTML5 拖放：挂载后探测一次，拖拽入口自动换成「点选」文案。
+  // 放在 effect 里而不是 useState 初值，是为了避免 SSR 与首帧 hydration 不一致。
+  const [touch, setTouch] = useState(false);
+  useEffect(() => { setTouch(caps().touch); }, []);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // 在线学术检索 / 下载（arXiv + Semantic Scholar 双源）
@@ -647,12 +652,27 @@ export default function LibraryPage() {
         </p>
         <div
           className={`dropzone ${drag ? "active" : ""}`}
-          onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
-          onDragLeave={() => setDrag(false)}
-          onDrop={(e) => { e.preventDefault(); setDrag(false); handleFiles(e.dataTransfer.files); }}
+          role="button"
+          tabIndex={0}
+          aria-label="选择或拖入 PDF 文件上传"
+          // iOS / Android 不支持 HTML5 拖放：触摸设备上不挂 dragover/drop，
+          // 点击与键盘回车都能打开文件选择器，避免「只能拖、点了没反应」。
+          onDragOver={touch ? undefined : (e) => { e.preventDefault(); setDrag(true); }}
+          onDragLeave={touch ? undefined : () => setDrag(false)}
+          onDrop={touch ? undefined : (e) => {
+            e.preventDefault(); setDrag(false); handleFiles(e.dataTransfer.files);
+          }}
           onClick={() => inputRef.current?.click()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              inputRef.current?.click();
+            }
+          }}
         >
-          📂 把 PDF 拖到这里，或点选文件（支持一次选择多个批量上传）
+          {touch
+            ? "📂 点这里选择 PDF（支持一次选择多个批量上传）"
+            : "📂 把 PDF 拖到这里，或点选文件（支持一次选择多个批量上传）"}
           <input ref={inputRef} type="file" accept="application/pdf" multiple hidden
             onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }} />
         </div>

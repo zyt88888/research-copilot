@@ -3,6 +3,7 @@
  * 超时后 UI 必须显示「仍在后台处理」而不是无限转圈。
  */
 import { apiBase } from "./apiBase";
+import { canStream } from "./compat";
 
 export class HttpError extends Error {
   status: number;
@@ -81,6 +82,12 @@ export function subscribeJobEvents(
   },
   opts: { signal?: AbortSignal; connectTimeoutMs?: number } = {},
 ): () => void {
+  // Safari 16.4 之前的流式 fetch 不稳定：探测不到能力就直接让调用方走轮询，
+  // 不要先发一个注定读不动的请求再超时 8 秒。
+  if (!canStream()) {
+    handlers.onFallback("当前浏览器不支持流式响应，已切换为轮询");
+    return () => {};
+  }
   const ctrl = new AbortController();
   const unlink = () => ctrl.abort();
   opts.signal?.addEventListener("abort", unlink, { once: true });

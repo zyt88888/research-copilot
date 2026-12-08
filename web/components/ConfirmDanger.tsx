@@ -23,8 +23,8 @@ export default function ConfirmDanger({
     <div role="dialog" aria-modal="true" aria-label={title} onClick={onCancel}
       style={{ position: "fixed", inset: 0, zIndex: 100, background: "rgba(15,23,42,.45)",
         display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
-      <div className="card" onClick={(e) => e.stopPropagation()}
-        style={{ maxWidth: 460, width: "100%", margin: 0, maxHeight: "90dvh", overflow: "auto" }}>
+      <div className="card danger-dialog" onClick={(e) => e.stopPropagation()}
+        style={{ maxWidth: 460, width: "100%", margin: 0 }}>
         <h3 style={{ marginTop: 0, fontSize: 17 }}>⚠ {title}</h3>
         <div style={{ fontSize: 13, color: "var(--ink-3)", lineHeight: 1.8 }}>{detail}</div>
         {requireText && (
@@ -37,8 +37,8 @@ export default function ConfirmDanger({
           </div>
         )}
         {err && <div style={{ marginTop: 10, fontSize: 12, color: "#dc2626" }}>操作失败：{err}</div>}
-        <div className="row" style={{ justifyContent: "flex-end", gap: 8, marginTop: 18,
-          flexWrap: "wrap" }}>
+        <div className="row danger-actions" style={{ justifyContent: "flex-end", gap: 8,
+          marginTop: 18, flexWrap: "wrap" }}>
           <button className="btn ghost" onClick={onCancel} disabled={busy}>取消</button>
           <button className="btn" onClick={onConfirm} disabled={!ok || busy}
             aria-disabled={!ok || busy}

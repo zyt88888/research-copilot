@@ -443,6 +443,14 @@ table.compare tr:hover td { background: #fafbff; }
   height: calc(100vh - 100px);
   max-height: calc(100vh - 100px);
 }
+/* 支持 dvh 时用动态视口高度：移动端地址栏收放不会把侧栏截断
+   （100vh 在 iOS Safari 上按「地址栏隐藏」算，内容会被顶出屏幕）。 */
+@supports (height: 100dvh) {
+  .chat-aside {
+    height: calc(100dvh - 100px);
+    max-height: calc(100dvh - 100px);
+  }
+}
 .chat-aside > .aside-scroll {
   flex: 1; min-height: 0;
   display: flex; flex-direction: column; gap: 10px;
@@ -464,6 +472,9 @@ table.compare tr:hover td { background: #fafbff; }
   display: flex; flex-direction: column; gap: 18px;
   max-width: 1100px; margin: 0 auto;
   height: calc(100vh - 120px);
+}
+@supports (height: 100dvh) {
+  .graph-page { height: calc(100dvh - 120px); }
 }
 .graph-page > .card {
   margin-bottom: 0; min-height: 0;
@@ -502,6 +513,7 @@ img { border-radius: var(--r-sm); }
   .topbar {
     padding: 10px 14px; gap: 10px; flex-wrap: wrap;
     backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
   }
   .nav { order: 3; width: 100%; overflow-x: auto; padding-bottom: 2px; }
   .nav a { white-space: nowrap; font-size: 13px; padding: 6px 12px; }
@@ -576,4 +588,44 @@ img { border-radius: var(--r-sm); }
   .dropzone { background: #0f172a; border-color: var(--line); color: var(--ink-3); }
   table.compare th { background: #1e293b; color: var(--ink-2); }
   table.compare tr:hover td { background: #1f2937; }
+}
+
+/* ========== 兼容兜底（老 Safari / 老 Firefox ESR） ========== */
+/* Safari 14.1 之前 flex 容器不支持 gap，用 margin 补出间距；
+   现代浏览器命中 @supports 分支，不加载下面的规则。 */
+@supports not (gap: 1px) {
+  .row > * + * { margin-left: 12px; }
+  .nav > * + * { margin-left: 2px; }
+  .grid > * { margin-bottom: 18px; }
+  .chat-layout > * + * { margin-left: 18px; }
+}
+
+/* 触摸设备上拖拽不可用（iOS 不支持 HTML5 拖放），把点选入口做得更显眼，
+   避免用户以为「只能拖」。 */
+@media (pointer: coarse) {
+  .dropzone { padding: 28px 16px; font-size: 13.5px; }
+}
+
+/* 不支持 backdrop-filter 时退回不透明背景，避免顶栏透出正文导致文字糊在一起。 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .topbar { background: rgba(255, 255, 255, 0.96); }
+}
+@media (prefers-color-scheme: dark) {
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .topbar { background: rgba(17, 24, 39, 0.96); }
+  }
+}
+
+/* 375px 窄屏：删除按钮与确认弹窗不得溢出（硬约束第 6 条）。 */
+@media (max-width: 420px) {
+  .danger-actions { flex-wrap: wrap; }
+  .danger-actions > * { flex: 1 1 auto; min-width: 0; }
+  .paper .actions { flex-wrap: wrap; }
+}
+
+/* 危险确认弹窗：默认用 vh，支持 dvh 时用动态视口高度，
+   否则 iOS Safari 下弹窗底部按钮会被地址栏压住点不到。 */
+.danger-dialog { max-height: 90vh; overflow: auto; }
+@supports (height: 100dvh) {
+  .danger-dialog { max-height: 90dvh; }
 }
