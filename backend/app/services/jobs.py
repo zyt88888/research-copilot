@@ -96,8 +96,8 @@ def _to_epoch(value: str | None) -> float:
         return 0.0
 
 
-def create(filename: str, save_path: str, paper_id: str, job_type: str = "upload",
-           **extra) -> str:
+def create(user_id: str, filename: str, save_path: str, paper_id: str,
+           job_type: str = "upload", **extra) -> str:
     """上传受理：只写一条 queued 记录，不在这里做任何解析。"""
     job_id = uuid.uuid4().hex[:12]
     payload = {
@@ -107,15 +107,25 @@ def create(filename: str, save_path: str, paper_id: str, job_type: str = "upload
     }
     payload.update(extra)
     db.execute(
-        "INSERT INTO jobs (id,type,status,stage,progress,payload,attempts,created_at,updated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?)",
-        (job_id, job_type, "queued", "uploaded", 0,
+        "INSERT INTO jobs (id,user_id,type,status,stage,progress,payload,attempts,"
+        "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (job_id, user_id, job_type, "queued", "uploaded", 0,
          json.dumps(payload, ensure_ascii=False), 0, _now(), _now()))
     return job_id
 
 
 def get(job_id: str) -> dict | None:
+    """按 id 取任务（内部用途：worker 领取、进度写入）。
+
+    对外接口不要用它——它不校验归属。API 层用 `get_owned`。
+    """
     rows = db.query("SELECT * FROM jobs WHERE id=?", (job_id,))
+    return _decode(rows[0]) if rows else None
+
+
+def get_owned(user_id: str, job_id: str) -> dict | None:
+    """带归属的任务查询：非本人 → None → 接口 404（提示词 4.9 第 10 条）。"""
+    rows = db.query("SELECT * FROM jobs WHERE id=? AND user_id=?", (job_id, user_id))
     return _decode(rows[0]) if rows else None
 
 
@@ -143,11 +153,12 @@ def update(job_id: str, **fields) -> None:
         conn.execute(f"UPDATE jobs SET {','.join(sets)} WHERE id=?", (*values, job_id))
 
 
-def list_jobs(limit: int = 50, status: str | None = None) -> list[dict]:
-    sql = "SELECT * FROM jobs"
-    params: list = []
+def list_jobs(user_id: str, limit: int = 50,
+              status: str | None = None) -> list[dict]:
+    sql = "SELECT * FROM jobs WHERE user_id=?"
+    params: list = [user_id]
     if status:
-        sql += " WHERE status=?"
+        sql += " AND status=?"
         params.append(status)
     sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
     params.append(max(1, min(limit, 200)))
@@ -188,9 +199,9 @@ def heartbeat(job_id: str) -> None:
                (_now(), _now(), job_id))
 
 
-def cancel(job_id: str) -> dict | None:
-    """取消排队/运行中的任务；终态任务原样返回。"""
-    job = get(job_id)
+def cancel(user_id: str, job_id: str) -> dict | None:
+    """取消排队/运行中的任务；终态任务原样返回。非本人 → None。"""
+    job = get_owned(user_id, job_id)
     if not job:
         return None
     if job["status"] in ACTIVE:
@@ -199,9 +210,9 @@ def cancel(job_id: str) -> dict | None:
     return get(job_id)
 
 
-def delete(job_id: str, remove_file: bool = True) -> dict | None:
-    """清除任务记录（取消 + 删除）；同时清理已落盘的临时 PDF。"""
-    job = get(job_id)
+def delete(user_id: str, job_id: str, remove_file: bool = True) -> dict | None:
+    """清除任务记录（取消 + 删除）；同时清理已落盘的临时 PDF。非本人 → None。"""
+    job = get_owned(user_id, job_id)
     if not job:
         return None
     update(job_id, status="canceled", error_code="CANCELED", finished_at=_now())

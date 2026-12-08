@@ -40,10 +40,11 @@ SYSTEM = """你是学术翻译专家。要求：
 3. 只输出译文，不要解释、不要加引号。"""
 
 
-def translate_chunks(paper_id: str, lang: str = "zh",
+def translate_chunks(user_id: str, paper_id: str, lang: str = "zh",
                      chunk_ids: list[str] | None = None,
                      limit: int = 40) -> dict:
-    chunks = [c for c in chunks_of(paper_id, ("paragraph", "ocr", "caption"))
+    chunks = [c for c in chunks_of(user_id, paper_id,
+                                   ("paragraph", "ocr", "caption"))
               if c["kind"] != "heading"]
     if chunk_ids:
         wanted = set(chunk_ids)
@@ -54,8 +55,8 @@ def translate_chunks(paper_id: str, lang: str = "zh",
 
     with get_conn() as conn:
         cached_rows = conn.execute(
-            f"SELECT chunk_id, text FROM translations WHERE paper_id=? AND lang=?",
-            (paper_id, lang)).fetchall()
+            "SELECT chunk_id, text FROM translations WHERE paper_id=? AND lang=? "
+            "AND user_id=?", (paper_id, lang, user_id)).fetchall()
     cached = {r["chunk_id"]: r["text"] for r in cached_rows}
 
     todo = [c for c in chunks if f"{paper_id}:{c['id']}" not in cached
@@ -63,7 +64,7 @@ def translate_chunks(paper_id: str, lang: str = "zh",
     mode = "cached"
     if todo and llm.is_available():
         try:
-            _translate_batch(paper_id, lang, todo)
+            _translate_batch(user_id, paper_id, lang, todo)
             mode = "llm"
         except Exception as exc:
             mode = f"error:{exc}"
@@ -85,17 +86,17 @@ def translate_chunks(paper_id: str, lang: str = "zh",
                     if not text:
                         continue
                     conn.execute(
-                        "INSERT OR REPLACE INTO translations (paper_id,chunk_id,lang,text,created_at)"
-                        " VALUES (?,?,?,?,?)",
-                        (paper_id, f"{paper_id}:{c['id']}", lang, text, now))
+                        "INSERT OR REPLACE INTO translations (user_id,paper_id,chunk_id,"
+                        "lang,text,created_at) VALUES (?,?,?,?,?,?)",
+                        (user_id, paper_id, f"{paper_id}:{c['id']}", lang, text, now))
         else:
             # 模型尚未就绪：只返回原文，不落库（避免把原文伪造成译文）
             mode = "offline"
 
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT chunk_id, text FROM translations WHERE paper_id=? AND lang=?",
-            (paper_id, lang)).fetchall()
+            "SELECT chunk_id, text FROM translations WHERE paper_id=? AND lang=? "
+            "AND user_id=?", (paper_id, lang, user_id)).fetchall()
     latest = {r["chunk_id"]: r["text"] for r in rows}
     items = []
     for c in chunks:
@@ -111,7 +112,8 @@ def translate_chunks(paper_id: str, lang: str = "zh",
     return {"items": items, "mode": mode, "cached": len(chunks) - len(todo)}
 
 
-def _translate_batch(paper_id: str, lang: str, chunks: list[dict]) -> None:
+def _translate_batch(user_id: str, paper_id: str, lang: str,
+                    chunks: list[dict]) -> None:
     """一次请求最多 10 段，JSON 数组返回，失败整批回退逐段。"""
     target = "中文" if lang == "zh" else "英文"
     for start in range(0, len(chunks), 10):
@@ -134,9 +136,9 @@ def _translate_batch(paper_id: str, lang: str, chunks: list[dict]) -> None:
                     continue
                 text = _restore(text, keep_map.get(c["id"], []))
                 conn.execute(
-                    "INSERT OR REPLACE INTO translations (paper_id,chunk_id,lang,text,created_at)"
-                    " VALUES (?,?,?,?,?)",
-                    (paper_id, f"{paper_id}:{c['id']}", lang, text,
+                    "INSERT OR REPLACE INTO translations (user_id,paper_id,chunk_id,"
+                    "lang,text,created_at) VALUES (?,?,?,?,?,?)",
+                    (user_id, paper_id, f"{paper_id}:{c['id']}", lang, text,
                      datetime.now(timezone.utc).isoformat(timespec="seconds")))
 
 

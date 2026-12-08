@@ -18,10 +18,12 @@ OUTLINE_SYSTEM = """你是资深学术写作导师。输出可直接使用的论
 - References 仅列可用文献真实条目，不得新增"""
 
 
-def outline(idea: str, paper_ids: list[str] | None = None,
+def outline(user_id: str, idea: str, paper_ids: list[str] | None = None,
             language: str = "zh") -> dict:
-    papers = [p for p in list_papers() if not paper_ids or p["id"] in paper_ids]
-    evidence = hybrid_search(idea, [p["id"] for p in papers], top_k=6) if papers else []
+    papers = [p for p in list_papers(user_id)
+              if not paper_ids or p["id"] in paper_ids]
+    evidence = (hybrid_search(user_id, idea, [p["id"] for p in papers], top_k=6)
+                if papers else [])
     refs = []
     for p in papers[:12]:
         year = p.get("year") or ""
@@ -36,7 +38,7 @@ def outline(idea: str, paper_ids: list[str] | None = None,
 {chr(10).join('- ' + r for r in refs) if refs else '（库中暂无文献，References 留空并注明待补充）'}
 
 可参考的证据片段：
-{llm.format_evidence([{**e, 'sid': f'S{i+1}', 'paper_title': (paper_meta(e['paper_id']) or {}).get('title', '')} for i, e in enumerate(evidence)]) if evidence else '（无）'}
+{llm.format_evidence([{**e, 'sid': f'S{i+1}', 'paper_title': (paper_meta(user_id, e['paper_id']) or {}).get('title', '')} for i, e in enumerate(evidence)]) if evidence else '（无）'}
 
 输出 Markdown 论文框架：先给一段 120 字以内的 Abstract 草稿，再按小节展开；
 每个小节下用 bullet 给写作要点；最后给 References（仅真实可用文献）。"""

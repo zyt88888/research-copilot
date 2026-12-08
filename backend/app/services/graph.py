@@ -27,14 +27,19 @@ def _node_label(p: dict) -> str:
     return f"{title} · v{m.group(1)}" if m else title
 
 
-def build_graph(paper_ids: list[str] | None = None,
+def build_graph(user_id: str, paper_ids: list[str] | None = None,
                 skip_cache: bool = False) -> dict:
-    library = list_papers()
+    """局部引用图谱。library 只含该用户自己的论文，refs 也只读自己的。
 
-    # 版本化缓存：papers/refs 变了 bump_graph_version()，缓存自动失效
-    gv = graph_version()
+    图谱是最容易「顺手」跨用户的地方：节点来自 library，边来自 refs，
+    只要其中一处读了全表，别人的论文标题就会以节点形式出现在图上。
+    """
+    library = list_papers(user_id)
+
+    # 版本化缓存：papers/refs 变了 bump_graph_version(user) 失效
+    gv = graph_version(user_id)
     if not skip_cache and not paper_ids:
-        cached = graph_cache_get(gv)
+        cached = graph_cache_get(user_id, gv)
         if cached:
             cached["cached"] = True
             cached.setdefault("cached_version", gv)
@@ -48,7 +53,7 @@ def build_graph(paper_ids: list[str] | None = None,
     edges = []
     match_stats = {"refs_total": 0, "matched": 0}
     for p in selected:
-        refs = refs_of(p["id"])
+        refs = refs_of(user_id, p["id"])
         for ref in refs:
             match_stats["refs_total"] += 1
             target = reference_matches(p["title"], {**ref, "paper_id": p["id"]}, library)
@@ -140,16 +145,17 @@ def build_graph(paper_ids: list[str] | None = None,
     }
     # 只有全库图谱（非 paper_ids 筛选）才进缓存
     if not paper_ids:
-        graph_cache_put(gv, result)
+        graph_cache_put(user_id, gv, result)
     return result
 
 
-def future_work(paper_ids: list[str] | None = None, max_items: int = 12) -> dict:
+def future_work(user_id: str, paper_ids: list[str] | None = None,
+                max_items: int = 12) -> dict:
     """抽取 Future Work / Limitation，并按“是否已被后续论文解决”打标。"""
-    papers = [p for p in list_papers() if not paper_ids or p["id"] in paper_ids]
+    papers = [p for p in list_papers(user_id) if not paper_ids or p["id"] in paper_ids]
     items = []
     for p in papers:
-        for chunk in chunks_of(p["id"], ("paragraph",)):
+        for chunk in chunks_of(user_id, p["id"], ("paragraph",)):
             text = chunk["text"]
             if not FUTURE_HINT.search(text):
                 continue
@@ -174,7 +180,7 @@ def future_work(paper_ids: list[str] | None = None, max_items: int = 12) -> dict
         deduped.append(item)
 
     # 是否被更新论文解决：与更晚论文的标题/摘要关键词高度重合
-    later = [p for p in list_papers()
+    later = [p for p in list_papers(user_id)
              if (p.get("year") or 0) >= max([i["year"] or 0 for i in deduped] or [0]) - 1]
     for item in deduped:
         resolved_by = None
@@ -184,7 +190,8 @@ def future_work(paper_ids: list[str] | None = None, max_items: int = 12) -> dict
             if p["id"] == item["paper_id"]:
                 continue
             if keyword_overlap(item["text"], (p.get("title", "") + " " +
-                                              (paper_meta(p["id"]) or {}).get("abstract", "")) ) > 0.4:
+                                              (paper_meta(user_id, p["id"]) or {}
+                                               ).get("abstract", ""))) > 0.4:
                 resolved_by = {"id": p["id"], "title": p.get("title")}
                 break
         item["status"] = "resolved" if resolved_by else "open"

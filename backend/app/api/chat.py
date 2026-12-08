@@ -5,10 +5,11 @@ import json
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ..db import execute, get_conn, loads, query
+from ..deps import get_current_user
 from ..services import agent, copilot, figures, graph, rag, survey, translate
 from ..services.rag import answer as rag_answer
 
@@ -16,7 +17,7 @@ router = APIRouter(tags=["chat"])
 
 
 @router.post("/api/chat")
-def chat(payload: dict):
+def chat(payload: dict, user: dict = Depends(get_current_user)):
     query = (payload.get("query") or "").strip()
     paper_ids = payload.get("paper_ids") or None
     if not query:
@@ -26,9 +27,9 @@ def chat(payload: dict):
     figs = figures.figure_numbers(query)
     if figs:
         from ..services.store import list_papers
-        scope = paper_ids or [p["id"] for p in list_papers()]
+        scope = paper_ids or [p["id"] for p in list_papers(user["id"])]
         for pid in scope:
-            fig = figures.answer_figure(query, pid, figs[0])
+            fig = figures.answer_figure(user["id"], query, pid, figs[0])
             if fig and not fig.get("error") and (fig.get("caption") or fig.get("image_url")):
                 fig["elapsed"] = round(time.time() - t0, 2)
                 fig["mode"] = "figure"
@@ -42,8 +43,10 @@ def chat(payload: dict):
                                    "bbox": []}]
                 return fig
     hierarchical = bool(payload.get("hierarchical"))
-    result = rag_answer(query, paper_ids=paper_ids, top_k=payload.get("top_k", 8),
-                       history=payload.get("history"), hierarchical=hierarchical)
+    result = rag_answer(user["id"], query, paper_ids=paper_ids,
+                        top_k=payload.get("top_k", 8),
+                        history=payload.get("history"),
+                        hierarchical=hierarchical)
     result["elapsed"] = round(time.time() - t0, 2)
     if hierarchical:
         result["mode"] = f'{result.get("mode", "rag")}+hierarchical'
@@ -51,7 +54,7 @@ def chat(payload: dict):
 
 
 @router.post("/api/compare")
-def compare(payload: dict):
+def compare(payload: dict, user: dict = Depends(get_current_user)):
     paper_ids = payload.get("paper_ids")
     aspect = payload.get("aspect") or "核心方法、参数规模与实验结论"
     if not paper_ids or len(paper_ids) < 2:
@@ -59,55 +62,57 @@ def compare(payload: dict):
     papers = []
     from ..services.store import paper_meta
     for pid in paper_ids:
-        meta = paper_meta(pid)
+        meta = paper_meta(user["id"], pid)
         if meta:
             papers.append(meta)
-    return rag.compare(papers, aspect)
+    return rag.compare(user["id"], papers, aspect)
 
 
 @router.get("/api/graph")
-def build_graph(paper_ids: str | None = None):
+def build_graph(paper_ids: str | None = None,
+                user: dict = Depends(get_current_user)):
     ids = [x for x in (paper_ids or "").split(",") if x] or None
-    return graph.build_graph(ids)
+    return graph.build_graph(user["id"], ids)
 
 
 @router.get("/api/future")
-def future(paper_ids: str | None = None):
+def future(paper_ids: str | None = None,
+           user: dict = Depends(get_current_user)):
     ids = [x for x in (paper_ids or "").split(",") if x] or None
-    return graph.future_work(ids)
+    return graph.future_work(user["id"], ids)
 
 
 @router.post("/api/survey")
-def survey_api(payload: dict):
+def survey_api(payload: dict, user: dict = Depends(get_current_user)):
     """基于引用图谱 + 库内真实元数据生成领域简短综述。"""
     ids = payload.get("paper_ids") or None
-    return survey.generate(payload.get("topic"), ids,
+    return survey.generate(user["id"], payload.get("topic"), ids,
                            max_papers=int(payload.get("max_papers") or 12))
 
 
 @router.post("/api/translate")
-def translate_chunk(payload: dict):
+def translate_chunk(payload: dict, user: dict = Depends(get_current_user)):
     if payload.get("mode") == "paper":
         return translate.translate_chunks(
-            payload["paper_id"], payload.get("lang", "zh"),
+            user["id"], payload["paper_id"], payload.get("lang", "zh"),
             chunk_ids=payload.get("chunk_ids"), limit=payload.get("limit", 40))
     return translate.translate_text(payload.get("text", ""), payload.get("target", "zh"))
 
 
 @router.post("/api/copilot/outline")
-def outline(payload: dict):
+def outline(payload: dict, user: dict = Depends(get_current_user)):
     return copilot.outline(
-        payload.get("idea", ""), payload.get("paper_ids"),
+        user["id"], payload.get("idea", ""), payload.get("paper_ids"),
         language=payload.get("language", "zh"))
 
 
 @router.post("/api/copilot/diagram")
-def diagram(payload: dict):
+def diagram(payload: dict, user: dict = Depends(get_current_user)):
     return copilot.diagram(payload.get("idea", ""), payload.get("kind", "mermaid"))
 
 
 @router.post("/api/copilot/csv")
-def csv_chart(payload: dict):
+def csv_chart(payload: dict, user: dict = Depends(get_current_user)):
     # 支持两种方式：1) 浏览器直接上传文件内容（content: base64 或纯文本）；2) 后端可读路径（仅调试用）
     if payload.get("content") is not None:
         content = payload["content"]
@@ -129,27 +134,35 @@ def csv_chart(payload: dict):
             data = content if isinstance(content, bytes) else str(content).encode("utf-8")
         filename = payload.get("filename", "uploaded.csv")
     else:
-        path = payload.get("path")
-        if not path or not Path(path).exists():
-            raise HTTPException(status_code=400, detail="请上传 CSV 文件或提供后端可读路径")
-        data = Path(path).read_bytes()
-        filename = Path(path).name
+        # path 分支只允许读数据目录内的文件：原来它接受任意绝对路径，
+        # 等于给了一个「读服务器任意文件」的入口（顺带能把 .env 读走）。
+        from ..settings import DATA_DIR
+        raw_path = payload.get("path")
+        if not raw_path:
+            raise HTTPException(status_code=400, detail="请上传 CSV 文件")
+        resolved = Path(raw_path).resolve()
+        if not resolved.is_relative_to(Path(DATA_DIR).resolve()) or not resolved.exists():
+            raise HTTPException(status_code=400, detail="仅支持读取数据目录内的文件")
+        data = resolved.read_bytes()
+        filename = resolved.name
     return copilot.csv_to_chart(data, filename, payload.get("target", "echarts"))
 
 
 @router.post("/api/agent/plan")
-def agent_plan(payload: dict):
-    return agent.plan_steps(payload.get("task", ""), payload.get("paper_ids"))
+def agent_plan(payload: dict, user: dict = Depends(get_current_user)):
+    return agent.plan_steps(user["id"], payload.get("task", ""),
+                            payload.get("paper_ids"))
 
 
 @router.post("/api/agent/run")
-def agent_run(payload: dict):
+def agent_run(payload: dict, user: dict = Depends(get_current_user)):
     task = payload.get("task", "").strip()
     if not task:
         raise HTTPException(status_code=400, detail="task required")
+    user_id = user["id"]
 
     def gen():
-        for event in agent.run(task, payload.get("paper_ids")):
+        for event in agent.run(user_id, task, payload.get("paper_ids")):
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")
@@ -159,10 +172,12 @@ def agent_run(payload: dict):
 # Agent 执行历史（P2-3）
 # ---------------------------------------------------------------------------
 @router.get("/api/agent/runs")
-def list_runs(limit: int = Query(20, ge=1, le=100)):
+def list_runs(limit: int = Query(20, ge=1, le=100),
+              user: dict = Depends(get_current_user)):
     rows = query(
         "SELECT id, kind, payload, created_at, finished_at, duration_ms, status "
-        "FROM runs ORDER BY created_at DESC LIMIT ?", (limit,))
+        "FROM runs WHERE user_id=? ORDER BY created_at DESC LIMIT ?",
+        (user["id"], limit))
     out = []
     for r in rows:
         payload = loads(r["payload"], {})
@@ -180,8 +195,8 @@ def list_runs(limit: int = Query(20, ge=1, le=100)):
 
 
 @router.get("/api/agent/runs/{run_id}")
-def get_run(run_id: str):
-    rows = query("SELECT * FROM runs WHERE id=?", (run_id,))
+def get_run(run_id: str, user: dict = Depends(get_current_user)):
+    rows = query("SELECT * FROM runs WHERE id=? AND user_id=?", (run_id, user["id"]))
     if not rows:
         raise HTTPException(status_code=404, detail="run not found")
     r = rows[0]
@@ -199,18 +214,20 @@ def get_run(run_id: str):
 
 
 @router.delete("/api/agent/runs")
-def clear_runs():
-    """清空全部 Agent 执行历史。"""
+def clear_runs(user: dict = Depends(get_current_user)):
+    """清空**当前用户**的 Agent 执行历史。"""
     with get_conn() as conn:
-        n = conn.execute("SELECT COUNT(*) AS n FROM runs").fetchone()["n"]
-        conn.execute("DELETE FROM runs")
+        n = conn.execute("SELECT COUNT(*) AS n FROM runs WHERE user_id=?",
+                         (user["id"],)).fetchone()["n"]
+        conn.execute("DELETE FROM runs WHERE user_id=?", (user["id"],))
     return {"ok": True, "deleted": int(n)}
 
 
 @router.delete("/api/agent/runs/{run_id}")
-def delete_run(run_id: str):
+def delete_run(run_id: str, user: dict = Depends(get_current_user)):
     with get_conn() as conn:
-        cur = conn.execute("DELETE FROM runs WHERE id=?", (run_id,))
+        cur = conn.execute("DELETE FROM runs WHERE id=? AND user_id=?",
+                           (run_id, user["id"]))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="执行记录不存在或已删除")
     return {"ok": True}
@@ -220,7 +237,7 @@ def delete_run(run_id: str):
 # 版本比对（P2-4）：arXiv 同系列两篇论文的结构化差异
 # ---------------------------------------------------------------------------
 @router.post("/api/compare/version-diff")
-def version_diff(payload: dict):
+def version_diff(payload: dict, user: dict = Depends(get_current_user)):
     """已入库两篇论文的版本差异（章节结构 + 正文相似度 + 关键词）。"""
     from ..services.dedup import version_diff as dedup_diff
     from ..services.store import chunks_of, paper_meta
@@ -230,15 +247,15 @@ def version_diff(payload: dict):
     if not old_id or not new_id:
         raise HTTPException(status_code=400, detail="需要 old_id 和 new_id")
 
-    old_meta = paper_meta(old_id)
-    new_meta = paper_meta(new_id)
+    old_meta = paper_meta(user["id"], old_id)
+    new_meta = paper_meta(user["id"], new_id)
     if not old_meta or not new_meta:
         raise HTTPException(status_code=404, detail="论文不存在")
 
     # 复用 dedup.version_diff：它接受 old_paper_id 和一个 parsed dict
     # 我们从两篇已入库论文构造两个 parsed 形式
     def _parsed_from_chunks(pid: str, meta: dict) -> dict:
-        chunks = chunks_of(pid)
+        chunks = chunks_of(user["id"], pid)
         import json as _json
         return {
             "title": meta["title"],
@@ -249,7 +266,7 @@ def version_diff(payload: dict):
         }
 
     new_parsed = _parsed_from_chunks(new_id, new_meta)
-    diff = dedup_diff(old_id, new_parsed)
+    diff = dedup_diff(user["id"], old_id, new_parsed)
     # 追加一些前端有用的补充信息
     diff["old_id"] = old_id
     diff["new_id"] = new_id

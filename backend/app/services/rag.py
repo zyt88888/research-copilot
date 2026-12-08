@@ -26,12 +26,12 @@ SYSTEM = """你是一名严谨的学术阅读助手。必须遵守：
 5. 用中文回答，术语保留英文原词（如 self-attention、BLEU）。"""
 
 
-def _evidence(query: str, paper_ids: list[str] | None, top_k: int,
+def _evidence(user_id: str, query: str, paper_ids: list[str] | None, top_k: int,
               hierarchical: bool = False) -> list[dict]:
     if hierarchical:
-        hits = hierarchical_search(query, paper_ids, top_k=top_k)
+        hits = hierarchical_search(user_id, query, paper_ids, top_k=top_k)
     else:
-        hits = hybrid_search(query, paper_ids, top_k=top_k)
+        hits = hybrid_search(user_id, query, paper_ids, top_k=top_k)
     # 表格与其图注常被重复召回，正文里就会出现 S1/S2 完全相同；按文本去重
     kept: list[dict] = []
     seen: list[str] = []
@@ -52,7 +52,7 @@ def _evidence(query: str, paper_ids: list[str] | None, top_k: int,
     target_ids = paper_ids or sorted({h["paper_id"] for h in hits})
     if len(kept) < 3 and target_ids:
         for pid in target_ids[:2]:
-            for ch in chunks_of(pid):
+            for ch in chunks_of(user_id, pid):
                 if ch.get("kind") not in {"paragraph", "ocr"}:
                     continue
                 if len(ch.get("text") or "") < 120:
@@ -74,7 +74,7 @@ def _evidence(query: str, paper_ids: list[str] | None, top_k: int,
     for idx, hit in enumerate(kept, start=1):
         pid = hit["paper_id"]
         if pid not in titles:
-            meta = paper_meta(pid) or {}
+            meta = paper_meta(user_id, pid) or {}
             titles[pid] = meta.get("title", pid)
         evid.append({
             "sid": f"S{idx}",
@@ -228,7 +228,7 @@ def _best_summary_sentence(query: str, evidence: list[dict]) -> str:
     return norm_ws(best)
 
 
-def _offline_answer(query: str, evidence: list[dict]) -> str:
+def _offline_answer(user_id: str, query: str, evidence: list[dict]) -> str:
     """无 LLM 时的抽取式归纳：先给综合结论，再列出 2–4 条原文要点。"""
     if not evidence:
         return "文献库中没有检索到相关内容，请先上传论文或换一个问法。"
@@ -238,7 +238,7 @@ def _offline_answer(query: str, evidence: list[dict]) -> str:
     lead = ""
     top_pid = evidence[0].get("paper_id")
     if top_pid:
-        abstract = (paper_meta(top_pid) or {}).get("abstract") or ""
+        abstract = (paper_meta(user_id, top_pid) or {}).get("abstract") or ""
         if abstract.strip():
             lead = _best_summary_sentence(query, [{"text": abstract}])
     if not lead:
@@ -293,10 +293,11 @@ def _offline_answer(query: str, evidence: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def answer(query: str, paper_ids: list[str] | None = None,
+def answer(user_id: str, query: str, paper_ids: list[str] | None = None,
            top_k: int = 8, history: list[dict] | None = None,
            hierarchical: bool = False) -> dict:
-    evidence = _evidence(query, paper_ids, top_k, hierarchical=hierarchical)
+    evidence = _evidence(user_id, query, paper_ids, top_k,
+                         hierarchical=hierarchical)
     if _low_confidence(evidence, query):
         return {
             "answer": "现有文献库中没有找到与该问题足够相关的原文依据，暂不能给出可靠回答。"
@@ -319,10 +320,11 @@ def answer(query: str, paper_ids: list[str] | None = None,
             text = llm.chat(messages, max_tokens=1400)
             mode = "llm"
         except Exception as exc:
-            text = _offline_answer(query, evidence) + f"\n\n（LLM 调用失败：{exc}）"
+            text = _offline_answer(user_id, query, evidence) + \
+                f"\n\n（LLM 调用失败：{exc}）"
             mode = "fallback"
     else:
-        text = _offline_answer(query, evidence)
+        text = _offline_answer(user_id, query, evidence)
         mode = "offline"
 
     cleaned, used, dropped = verify_citations(text, evidence)
@@ -385,7 +387,7 @@ def _confidence(evidence: list[dict], used: set[str], dropped: list[str]) -> flo
 # 多论文对比（对应「⚖ 多论文对比」标签 / POST /api/compare）
 # ---------------------------------------------------------------------------
 
-def compare(papers: list[dict], aspect: str = "") -> dict:
+def compare(user_id: str, papers: list[dict], aspect: str = "") -> dict:
     """对比多篇论文。优先 LLM，离线降级为结构化模板 + 原文要点。"""
     aspects = [a.strip() for a in re.split(r"[，,、\n]+", aspect or "") if a.strip()] \
         or ["核心方法", "参数规模", "实验结论", "局限性"]
@@ -394,7 +396,7 @@ def compare(papers: list[dict], aspect: str = "") -> dict:
     per_paper: list[tuple[dict, list[dict]]] = []
     all_evidence: list[dict] = []
     for p in papers:
-        ev = _evidence(aspect or " ".join(aspects), [p["id"]], top_k=6)
+        ev = _evidence(user_id, aspect or " ".join(aspects), [p["id"]], top_k=6)
         per_paper.append((p, ev))
         all_evidence.extend(ev)
 

@@ -103,18 +103,18 @@ def _snippet(text: str, terms: list[str], limit: int = 170) -> str:
     return ("…" if start else "") + (text or "")[start:start + limit].strip() + "…"
 
 
-def _body_chunks(paper_id: str) -> list[dict]:
+def _body_chunks(user_id: str, paper_id: str) -> list[dict]:
     """正文章节（排除参考文献块与标题），用于判断引用是否被真正使用。"""
-    return [c for c in chunks_of(paper_id)
+    return [c for c in chunks_of(user_id, paper_id)
             if c.get("kind") not in ("reference", "heading") and (c.get("text") or "").strip()]
 
 
-def analyze(paper_id: str) -> dict:
-    meta = paper_meta(paper_id) or {}
+def analyze(user_id: str, paper_id: str) -> dict:
+    meta = paper_meta(user_id, paper_id) or {}
     if not meta:
         return {"error": f"未找到论文 {paper_id}"}
-    refs = refs_of(paper_id)
-    body = _body_chunks(paper_id)
+    refs = refs_of(user_id, paper_id)
+    body = _body_chunks(user_id, paper_id)
 
     # 倒排索引：token → 命中正文块下标，避免 400 条参考文献 × 上千段落的全量比对
     postings: dict[str, set[int]] = {}

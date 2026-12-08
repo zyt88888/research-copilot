@@ -144,23 +144,26 @@ def _dedup_key(tool: str, args: dict) -> str | None:
     return tool + "|" + json.dumps(ident, sort_keys=True, ensure_ascii=False)
 
 
-def _papers_brief() -> list[dict]:
+def _papers_brief(user_id: str) -> list[dict]:
     return [{"id": p["id"], "title": (p["title"] or "")[:80], "year": p.get("year")}
-            for p in list_papers()]
+            for p in list_papers(user_id)]
 
 
-def _run_tool(name: str, args: dict) -> dict:
+def _run_tool(user_id: str, name: str, args: dict) -> dict:
+    """Agent 工具分派。user_id 贯穿所有工具：Agent 能做的每一件事都必须
+    落在当前用户自己的文献库上，否则「一句话让助手总结某篇论文」就成了
+    绕过前端校验的越权入口。"""
     if name == "search_library":
         query = _expand_query(args.get("query", ""))
         ids = args.get("paper_ids") or None
-        hits = hybrid_search(query, ids, top_k=6)
+        hits = hybrid_search(user_id, query, ids, top_k=6)
         return {"tool": name, "query": query,
                 "items": [{"paper_id": h["paper_id"], "page": h["page"],
                            "bbox": h["bbox"], "section": h["section"],
                            "text": snippet(h["text"], 300)} for h in hits]}
     if name == "paper_detail":
         pid = args.get("paper_id", "")
-        meta = paper_meta(pid)
+        meta = paper_meta(user_id, pid)
         if not meta:
             return {"tool": name, "error": f"未找到论文 {pid}"}
         toc = meta.get("meta", {}).get("toc", [])[:20]
@@ -169,7 +172,7 @@ def _run_tool(name: str, args: dict) -> dict:
                                         "abstract": snippet(meta.get("abstract") or "", 500),
                                         "num_pages": meta.get("num_pages"),
                                         "toc": toc,
-                                        "refs": len(refs_of(pid))}}
+                                        "refs": len(refs_of(user_id, pid))}}
     if name == "compare_papers":
         ids = args.get("paper_ids") or []
         if not ids:
@@ -180,7 +183,7 @@ def _run_tool(name: str, args: dict) -> dict:
             if eng_words:
                 query = " ".join(eng_words)  # 用英文技术词检索更准
             if query:
-                hits = hybrid_search(query, None, top_k=10)
+                hits = hybrid_search(user_id, query, None, top_k=10)
                 seen = []
                 for h in hits:
                     if h["paper_id"] not in seen:
@@ -189,25 +192,27 @@ def _run_tool(name: str, args: dict) -> dict:
                         break
                 ids = seen
             if not ids:
-                ids = [p["id"] for p in list_papers()[:3]]
-        papers = [paper_meta(i) for i in ids]
+                ids = [p["id"] for p in list_papers(user_id)[:3]]
+        papers = [paper_meta(user_id, i) for i in ids]
         papers = [p for p in papers if p]
         if len(papers) < 2:
             return {"tool": name, "error": "至少需要 2 篇论文"}
-        res = rag.compare(papers, args.get("aspect", "核心方法、参数规模与实验结论"))
+        res = rag.compare(user_id, papers,
+                          args.get("aspect", "核心方法、参数规模与实验结论"))
         return {"tool": name, **res, "papers": [p["id"] for p in papers]}
     if name == "citation_graph":
-        res = graph.build_graph(args.get("paper_ids") or None)
+        res = graph.build_graph(user_id, args.get("paper_ids") or None)
         return {"tool": name, "stats": res["stats"],
                 "top": [{"title": n["title"], "role": n["role"],
                          "pagerank": n["pagerank"]} for n in res["top"]]}
     if name == "future_work":
-        res = graph.future_work(args.get("paper_ids") or None)
+        res = graph.future_work(user_id, args.get("paper_ids") or None)
         return {"tool": name, "items": [
             {"title": snippet(i["text"], 180), "status": i["status"],
              "paper": i["paper_title"], "page": i["page"]} for i in res["items"][:5]]}
     if name == "answer_question":
-        res = rag.answer(_expand_query(args.get("query", "")), args.get("paper_ids") or None)
+        res = rag.answer(user_id, _expand_query(args.get("query", "")),
+                         args.get("paper_ids") or None)
         return {"tool": name, "answer": res.get("answer", ""),
                 "mode": res.get("mode"), "confidence": res.get("confidence"),
                 "sources": [{"sid": s["sid"], "paper_title": s.get("paper_title"),
@@ -215,14 +220,15 @@ def _run_tool(name: str, args: dict) -> dict:
                              "section": s.get("section"),
                              "text": s.get("text", "")} for s in res.get("sources", [])]}
     if name == "translate_paper":
-        res = translate.translate_chunks(args.get("paper_id", ""),
+        res = translate.translate_chunks(user_id, args.get("paper_id", ""),
                                          args.get("lang", "zh"), limit=4)
         return {"tool": name, "mode": res["mode"],
                 "items": [{"source": snippet(i["source"], 200),
                            "translation": snippet(i["translation"], 220)}
                           for i in res["items"][:3]]}
     if name == "draft_outline":
-        res = copilot.outline(args.get("idea", ""), args.get("paper_ids") or None)
+        res = copilot.outline(user_id, args.get("idea", ""),
+                              args.get("paper_ids") or None)
         return {"tool": name, "mode": res["mode"],
                 "markdown": res["markdown"][:2500],
                 "references": res.get("references", [])}
@@ -254,28 +260,31 @@ def _run_tool(name: str, args: dict) -> dict:
     if name == "fetch_arxiv":
         from . import ingest
         try:
-            return {"tool": name, **ingest.fetch_and_ingest(args.get("arxiv_id", ""))}
+            return {"tool": name,
+                    **ingest.fetch_and_ingest(user_id, args.get("arxiv_id", ""))}
         except RuntimeError as exc:
             return {"tool": name, "error": str(exc)}
     if name == "repro_check":
         from . import insights
-        pid = args.get("paper_id") or (list_papers()[0]["id"] if list_papers() else "")
-        res = insights.reproducibility(pid)
+        pid = args.get("paper_id") or (list_papers(user_id)[0]["id"]
+                                       if list_papers(user_id) else "")
+        res = insights.reproducibility(user_id, pid)
         return {"tool": name, **res}
     if name == "recommend_papers":
         from . import insights
-        pid = args.get("paper_id") or (list_papers()[0]["id"] if list_papers() else "")
-        res = insights.recommend(pid, int(args.get("top_k", 5)))
+        pid = args.get("paper_id") or (list_papers(user_id)[0]["id"]
+                                       if list_papers(user_id) else "")
+        res = insights.recommend(user_id, pid, int(args.get("top_k", 5)))
         return {"tool": name, **res}
     if name == "figure_lookup":
         from . import figures
         n = int(args.get("figure") or args.get("n") or 1)
         # 未指定论文时按文库顺序找第一篇能定位到该图的（避免撞上无图的扫描件）
         cands = [args["paper_id"]] if args.get("paper_id") else []
-        cands += [p["id"] for p in list_papers() if p["id"] not in cands]
+        cands += [p["id"] for p in list_papers(user_id) if p["id"] not in cands]
         res = None
         for pid in cands:
-            r = figures.answer_figure(f"图 {n} 展示了什么", pid, n)
+            r = figures.answer_figure(user_id, f"图 {n} 展示了什么", pid, n)
             if r and not r.get("error") and (r.get("caption") or r.get("image_url")):
                 res = r
                 res["paper_id"] = pid
@@ -289,8 +298,8 @@ def _run_tool(name: str, args: dict) -> dict:
     if name == "run_python":
         from . import codeexec
         rows = [{"id": p["id"], "title": p["title"], "year": p.get("year"),
-                 "num_pages": p.get("num_pages")} for p in list_papers()]
-        res = codeexec.run_code(args.get("code", ""),
+                 "num_pages": p.get("num_pages")} for p in list_papers(user_id)]
+        res = codeexec.run_code(user_id, args.get("code", ""),
                                 datasets={"papers.json": rows})
         return {"tool": name, **res}
     return {"tool": name, "error": f"未知工具 {name}"}
@@ -318,10 +327,10 @@ def _gen_python(task: str) -> str:
         return ""
 
 
-def _task_paper_ids(task: str) -> list[str]:
+def _task_paper_ids(user_id: str, task: str) -> list[str]:
     """任务文本里用书名号点名了文献时，解析成 paper_id，限定检索范围。"""
     try:
-        papers = list_papers()
+        papers = list_papers(user_id)
     except Exception:
         return []
     t = (task or "").lower()
@@ -333,9 +342,10 @@ def _task_paper_ids(task: str) -> list[str]:
     return hits[:2]
 
 
-def _system_prompt(routing: dict | None = None) -> str:
+def _system_prompt(user_id: str, routing: dict | None = None) -> str:
     """SYSTEM 内含字面量 JSON 花括号，不能用 str.format，只做占位替换。"""
-    prompt = SYSTEM.replace("{papers}", json.dumps(_papers_brief(), ensure_ascii=False))
+    prompt = SYSTEM.replace("{papers}",
+                            json.dumps(_papers_brief(user_id), ensure_ascii=False))
     if routing:
         prompt += (f"\n\n当前专家角色：{routing['label']}。{routing['role']}"
                    f"\n本轮只允许使用这些工具：{', '.join(routing['tools'])}；"
@@ -368,15 +378,16 @@ def _ensure_plan(steps: list[dict], task: str, routing: dict) -> list[dict]:
     return kept
 
 
-def plan_steps(task: str, paper_ids: list[str] | None = None) -> dict:
+def plan_steps(user_id: str, task: str,
+               paper_ids: list[str] | None = None) -> dict:
     routing = route_task(task)
-    papers = _papers_brief()
+    papers = _papers_brief(user_id)
     if llm.is_available():
         prompt = (f"任务：{task}\n候选论文：{json.dumps(papers, ensure_ascii=False)}\n"
                   f"默认论文范围：{paper_ids or '全部'}\n先输出计划（步骤数组），"
                   f'再按 {{"thought","tool","args"}} 逐步执行。')
         try:
-            data = llm.json_chat(_system_prompt(routing),
+            data = llm.json_chat(_system_prompt(user_id, routing),
                                  prompt,
                                  '{"steps":[{"title":"string","tool":"string"}],'
                                  '"next":{"thought":"string","tool":"string","args":{}}}')
@@ -427,7 +438,7 @@ def _offline_plan(task: str) -> list[dict]:
     return plan
 
 
-def run(task: str, paper_ids: list[str] | None = None,
+def run(user_id: str, task: str, paper_ids: list[str] | None = None,
         max_steps: int = 6) -> Generator[dict, None, None]:
     """生成器事件：plan / step / tool / token / final / error。
     生成器耗尽时，调用方必须调 persist_run() 把 trace 落库。"""
@@ -438,14 +449,14 @@ def run(task: str, paper_ids: list[str] | None = None,
     offline = not llm.is_available()
     routing = route_task(task)
     # 用户在任务里点名了论文时，检索/问答/未来工作都锁定到该论文
-    scope_ids = paper_ids or _task_paper_ids(task)
+    scope_ids = paper_ids or _task_paper_ids(user_id, task)
     specialist = {"name": routing["name"], "label": routing["label"],
                   "role": routing["role"], "tools": routing["tools"]}
     t0 = now()
     # 先插一条进行中的记录（status=running），失败时也有迹可循
-    execute("INSERT OR IGNORE INTO runs (id,kind,payload,status,created_at) "
-            "VALUES (?,?,?,?,?)",
-            (run_id, "agent",
+    execute("INSERT OR IGNORE INTO runs (id,user_id,kind,payload,status,created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (run_id, user_id, "agent",
              json.dumps({"task": task, "paper_ids": paper_ids},
                         ensure_ascii=False),
              "running", t0))
@@ -458,7 +469,7 @@ def run(task: str, paper_ids: list[str] | None = None,
     if llm.is_available():
         try:
             planner = llm.chat([
-                {"role": "system", "content": _system_prompt(routing)},
+                {"role": "system", "content": _system_prompt(user_id, routing)},
                 {"role": "user", "content":
                     f"任务：{task}\n请先给 2-5 步计划 JSON："
                     '{"steps":[{"title":"...","tool":"..."}]}\n'
@@ -501,7 +512,7 @@ def run(task: str, paper_ids: list[str] | None = None,
         if tool == "search_library" and not args.get("query"):
             args["query"] = task
         if tool == "translate_paper" and not args.get("paper_id"):
-            papers = list_papers()
+            papers = list_papers(user_id)
             args["paper_id"] = (papers[0]["id"] if papers else "")
         if tool == "run_python" and not args.get("code"):
             # 规划阶段通常只给工具名，代码在执行阶段由模型按任务生成
@@ -520,7 +531,7 @@ def run(task: str, paper_ids: list[str] | None = None,
         yield {"type": "step_start", "index": i, "title": step.get("title", tool),
                "tool": tool, "args": args}
         try:
-            result = _run_tool(tool, args)
+            result = _run_tool(user_id, tool, args)
         except Exception as exc:
             result = {"tool": tool, "error": str(exc)}
         observations.append(result)
@@ -557,7 +568,7 @@ def run(task: str, paper_ids: list[str] | None = None,
     # 落库：把 trace + final 写 runs
     try:
         execute("UPDATE runs SET trace=?, final_text=?, finished_at=?, "
-                "duration_ms=?, status='done' WHERE id=?",
+                "duration_ms=?, status='done' WHERE id=? AND user_id=?",
                 (json.dumps(trace, ensure_ascii=False, default=str),
                  final_text, finished,
                  int((__import__("datetime").datetime.fromisoformat(finished) -

@@ -14,12 +14,18 @@ from pathlib import Path
 
 import pymupdf
 
-from ..settings import DATA_DIR
+from ..settings import DATA_DIR, user_subdir
 from ..utils import snippet
 from . import llm
 from .store import chunks_of, paper_meta
 
+# 老的全局目录只读兼容（存量论文的图已经裁在这里）；
+# 新裁的图一律落到 data/users/{user_id}/figures，文件系统层面就按用户分家。
 FIG_DIR = Path(DATA_DIR) / "figures"
+
+
+def fig_dir(user_id: str) -> Path:
+    return user_subdir(user_id, "figures")
 
 FIG_QUERY_RE = re.compile(
     r"(?:fig(?:ure)?s?\.?\s*(\d+))|(?:图\s*(\d+))", re.IGNORECASE)
@@ -42,9 +48,9 @@ def _fig_no(text: str) -> int | None:
     return int(m.group(1) or m.group(2)) if m else None
 
 
-def locate(paper_id: str, n: int) -> dict | None:
+def locate(user_id: str, paper_id: str, n: int) -> dict | None:
     """定位第 n 张图的图块（优先带图注文本的 figure 块）。"""
-    figs = chunks_of(paper_id, kinds=("figure", "caption"))
+    figs = chunks_of(user_id, paper_id, kinds=("figure", "caption"))
     candidates = [c for c in figs if _fig_no(c.get("text", "")) == n]
     if candidates:
         # 优先 figure 块（bbox 是图像区域，可直接裁剪）
@@ -58,15 +64,16 @@ def locate(paper_id: str, n: int) -> dict | None:
     return plain[n - 1] if len(plain) >= n else None
 
 
-def render(paper_id: str, n: int, with_ocr: bool = True) -> dict | None:
+def render(user_id: str, paper_id: str, n: int,
+           with_ocr: bool = True) -> dict | None:
     """裁剪渲染第 n 张图，返回图注/页码/图片 URL/上下文/图内 OCR 文本。
 
     with_ocr=False 用于阅读器内联展示：只裁图，避免批量 OCR 占用内存。
     """
-    meta = paper_meta(paper_id)
+    meta = paper_meta(user_id, paper_id)
     if not meta:
         return None
-    chunk = locate(paper_id, n)
+    chunk = locate(user_id, paper_id, n)
     if not chunk:
         return None
     from .store import resolve_pdf_path
@@ -76,8 +83,8 @@ def render(paper_id: str, n: int, with_ocr: bool = True) -> dict | None:
                     "image_url": None, "context": [], "ocr_text": "",
                     "error": "原始 PDF 不在本地，无法裁剪图像"}
 
-    FIG_DIR.mkdir(parents=True, exist_ok=True)
-    out = FIG_DIR / f"{paper_id}_fig{n}.png"
+    out_dir = fig_dir(user_id)
+    out = out_dir / f"{paper_id}_fig{n}.png"
     page_no = int(chunk["page"])
     caption = "" if chunk.get("text") == "[Figure]" else (chunk.get("text") or "")
 
@@ -97,7 +104,7 @@ def render(paper_id: str, n: int, with_ocr: bool = True) -> dict | None:
 
     # 同页正文段落作为解释依据
     context = [snippet(c["text"], 220)
-               for c in chunks_of(paper_id, kinds=("paragraph",))
+               for c in chunks_of(user_id, paper_id, kinds=("paragraph",))
                if int(c["page"]) == page_no and len(c.get("text", "")) >= 40][:3]
 
     # 图内文字 OCR（可选）：无文本层的扫描图也能读出坐标轴与标注
@@ -114,9 +121,10 @@ def render(paper_id: str, n: int, with_ocr: bool = True) -> dict | None:
             "context": context, "ocr_text": ocr_text}
 
 
-def answer_figure(question: str, paper_id: str, n: int) -> dict | None:
+def answer_figure(user_id: str, question: str, paper_id: str,
+                  n: int) -> dict | None:
     """回答「图 N 展示了什么」：只依据图注、同页正文与图内 OCR 文本。"""
-    fig = render(paper_id, n)
+    fig = render(user_id, paper_id, n)
     if not fig:
         return None
     if fig.get("error"):

@@ -25,13 +25,18 @@ def _versions(arxiv_id: str | None) -> tuple[str, int] | None:
     return m.group(1), int((m.group(2) or "v1")[1:])
 
 
-def find_duplicates(parsed: dict) -> dict | None:
-    """返回最相似的库内论文及相似度；无命中返回 None。"""
+def find_duplicates(user_id: str, parsed: dict) -> dict | None:
+    """返回该用户库内最相似的论文及相似度；无命中返回 None。
+
+    `WHERE user_id=?` 不能省：判重跨用户时，A 上传一篇 B 已有的论文会被判成
+    「重复」，弹窗还会把 B 的标题、年份、arXiv 号当成「库中已有版本」展示——
+    这既是功能错误，也是一次数据泄漏（提示词 4.9 第 13 条的同类问题）。
+    """
     sig = parsed.get("minhash") or []
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT id, title, arxiv_id, year, num_pages, content_hash, minhash, filename, meta "
-            "FROM papers").fetchall()
+            "FROM papers WHERE user_id=?", (user_id,)).fetchall()
     best = None
     for row in rows:
         if not row["minhash"]:
@@ -78,15 +83,17 @@ def _suggestion(pv, ov, old_year, new_year) -> str:
     return "检测到高度重合内容，建议人工确认是否保留"
 
 
-def version_diff(old_paper_id: str, parsed: dict, max_items: int = 6) -> dict:
+def version_diff(user_id: str, old_paper_id: str, parsed: dict,
+                 max_items: int = 6) -> dict:
     """对比章节标题与正文差异，输出可展示的结构化摘要（不调用 LLM 也能用）。"""
     with get_conn() as conn:
         old_chunks = [dict(r) for r in conn.execute(
             "SELECT section, page, kind, text || '' AS text FROM chunks "
-            "WHERE paper_id=? AND kind IN ('paragraph','heading') ORDER BY seq",
-            (old_paper_id,)).fetchall()]
-        old_meta_row = conn.execute("SELECT title, meta FROM papers WHERE id=?",
-                                    (old_paper_id,)).fetchone()
+            "WHERE paper_id=? AND user_id=? AND kind IN ('paragraph','heading') "
+            "ORDER BY seq", (old_paper_id, user_id)).fetchall()]
+        old_meta_row = conn.execute(
+            "SELECT title, meta FROM papers WHERE id=? AND user_id=?",
+            (old_paper_id, user_id)).fetchone()
 
     # 优先从 meta.toc 取章节标题（入库时 pdf_parser 已抽取），
     # fallback 到 chunks 的 heading kind（部分论文因解析器识别策略可能为空）

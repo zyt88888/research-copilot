@@ -39,8 +39,48 @@ _RE_IGNORE = re.compile(r"^INSERT\s+OR\s+IGNORE\s+INTO\s+(\w+)\s*\(([^)]*)\)\s*V
                         re.I | re.S)
 
 SCHEMA_SQLITE = """
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    account TEXT NOT NULL UNIQUE,
+    account_type TEXT NOT NULL DEFAULT 'email',
+    phone TEXT,
+    phone_verified INTEGER NOT NULL DEFAULT 0,
+    display_name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'other',
+    password_hash TEXT NOT NULL,
+    is_guest INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT '',
+    last_login_at TEXT,
+    expires_at TEXT
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    user_agent TEXT,
+    ip TEXT
+);
+CREATE TABLE IF NOT EXISTS login_attempts (
+    key TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT
+);
+CREATE TABLE IF NOT EXISTS verification_codes (
+    id TEXT PRIMARY KEY,
+    account TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    sent_at TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    consumed_at TEXT,
+    ip TEXT
+);
 CREATE TABLE IF NOT EXISTS papers (
     id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL,
     authors TEXT DEFAULT '[]',
     year INTEGER,
@@ -63,6 +103,7 @@ CREATE TABLE IF NOT EXISTS papers (
 );
 CREATE TABLE IF NOT EXISTS chunks (
     id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT '',
     paper_id TEXT NOT NULL,
     page INTEGER,
     bbox TEXT,
@@ -75,6 +116,7 @@ CREATE TABLE IF NOT EXISTS chunks (
 );
 CREATE TABLE IF NOT EXISTS refs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '',
     paper_id TEXT NOT NULL,
     raw TEXT,
     title TEXT,
@@ -85,6 +127,7 @@ CREATE TABLE IF NOT EXISTS refs (
 );
 CREATE TABLE IF NOT EXISTS translations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '',
     paper_id TEXT NOT NULL,
     chunk_id TEXT NOT NULL,
     lang TEXT NOT NULL,
@@ -94,6 +137,7 @@ CREATE TABLE IF NOT EXISTS translations (
 );
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT '',
     kind TEXT,
     payload TEXT,
     trace TEXT,
@@ -105,11 +149,13 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE TABLE IF NOT EXISTS graph_cache (
     version INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT '',
     data TEXT NOT NULL,
     updated_at TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS arxiv_tracks (
     id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT '',
     arxiv_id TEXT,
     title TEXT NOT NULL,
     summary TEXT,
@@ -132,7 +178,7 @@ CREATE TABLE IF NOT EXISTS arxiv_tracks (
 );
 CREATE TABLE IF NOT EXISTS feedback (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL DEFAULT 'default',
+    user_id TEXT NOT NULL DEFAULT '',
     target_type TEXT NOT NULL DEFAULT 'track',
     target_id TEXT NOT NULL,
     vote INTEGER NOT NULL,
@@ -141,6 +187,7 @@ CREATE TABLE IF NOT EXISTS feedback (
 );
 CREATE TABLE IF NOT EXISTS track_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL DEFAULT '',
     started_at TEXT,
     finished_at TEXT,
     found INTEGER DEFAULT 0,
@@ -155,6 +202,7 @@ CREATE TABLE IF NOT EXISTS scheduler_lease (
 );
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT '',
     type TEXT NOT NULL DEFAULT 'upload',
     status TEXT NOT NULL DEFAULT 'queued',
     stage TEXT NOT NULL DEFAULT 'uploaded',
@@ -178,6 +226,8 @@ CREATE INDEX IF NOT EXISTS idx_trans_chunk ON translations(chunk_id, lang);
 CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tracks_rel ON arxiv_tracks(relevance DESC);
 CREATE INDEX IF NOT EXISTS idx_feedback_target ON feedback(target_type, target_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_vcodes_lookup ON verification_codes(account, purpose, sent_at DESC);
 """
 
 
@@ -187,8 +237,48 @@ def _pg_schema() -> str:
     if dim <= 0 or dim > 2000:
         raise RuntimeError(f"EMBEDDING_DIM 非法：{dim}")
     return f"""
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    account TEXT NOT NULL UNIQUE,
+    account_type TEXT NOT NULL DEFAULT 'email',
+    phone TEXT,
+    phone_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    display_name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'other',
+    password_hash TEXT NOT NULL,
+    is_guest BOOLEAN NOT NULL DEFAULT FALSE,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TEXT NOT NULL DEFAULT '',
+    last_login_at TEXT,
+    expires_at TEXT
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    user_agent TEXT,
+    ip TEXT
+);
+CREATE TABLE IF NOT EXISTS login_attempts (
+    key TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT
+);
+CREATE TABLE IF NOT EXISTS verification_codes (
+    id TEXT PRIMARY KEY,
+    account TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    sent_at TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    consumed_at TEXT,
+    ip TEXT
+);
 CREATE TABLE IF NOT EXISTS papers (
     id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
     authors TEXT DEFAULT '[]',
     year INTEGER,
@@ -211,6 +301,7 @@ CREATE TABLE IF NOT EXISTS papers (
 );
 CREATE TABLE IF NOT EXISTS chunks (
     id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     paper_id TEXT NOT NULL,
     page INTEGER,
     bbox TEXT,
@@ -223,6 +314,7 @@ CREATE TABLE IF NOT EXISTS chunks (
 );
 CREATE TABLE IF NOT EXISTS refs (
     id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     paper_id TEXT NOT NULL,
     raw TEXT,
     title TEXT,
@@ -233,6 +325,7 @@ CREATE TABLE IF NOT EXISTS refs (
 );
 CREATE TABLE IF NOT EXISTS translations (
     id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     paper_id TEXT NOT NULL,
     chunk_id TEXT NOT NULL,
     lang TEXT NOT NULL,
@@ -242,6 +335,7 @@ CREATE TABLE IF NOT EXISTS translations (
 );
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     kind TEXT,
     payload JSONB,
     trace JSONB,
@@ -253,11 +347,13 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE TABLE IF NOT EXISTS graph_cache (
     version INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT '',
     data TEXT NOT NULL,
     updated_at TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS arxiv_tracks (
     id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     arxiv_id TEXT,
     title TEXT NOT NULL,
     summary TEXT,
@@ -280,7 +376,7 @@ CREATE TABLE IF NOT EXISTS arxiv_tracks (
 );
 CREATE TABLE IF NOT EXISTS feedback (
     id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-    user_id TEXT NOT NULL DEFAULT 'default',
+    user_id TEXT NOT NULL DEFAULT '',
     target_type TEXT NOT NULL DEFAULT 'track',
     target_id TEXT NOT NULL,
     vote INTEGER NOT NULL,
@@ -289,6 +385,7 @@ CREATE TABLE IF NOT EXISTS feedback (
 );
 CREATE TABLE IF NOT EXISTS track_runs (
     id INTEGER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT '',
     started_at TEXT,
     finished_at TEXT,
     found INTEGER DEFAULT 0,
@@ -303,6 +400,7 @@ CREATE TABLE IF NOT EXISTS scheduler_lease (
 );
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     type TEXT NOT NULL DEFAULT 'upload',
     status TEXT NOT NULL DEFAULT 'queued',
     stage TEXT NOT NULL DEFAULT 'uploaded',
@@ -322,6 +420,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 -- content_hash 唯一索引在 init_db() 中按数据现状创建（有历史重复时降级为普通索引）
 CREATE UNIQUE INDEX IF NOT EXISTS uq_trans_chunk_lang ON translations(chunk_id, lang);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_vcodes_lookup ON verification_codes(account, purpose, sent_at DESC);
 CREATE INDEX IF NOT EXISTS idx_chunks_paper ON chunks(paper_id, seq);
 CREATE INDEX IF NOT EXISTS idx_chunks_emb ON chunks
     USING hnsw (embedding vector_cosine_ops) WITH (m=16, ef_construction=64);
@@ -486,15 +586,54 @@ def init_db() -> None:
                 "ALTER TABLE papers ADD COLUMN category_source TEXT DEFAULT 'rule'",
                 "ALTER TABLE papers ADD COLUMN category_confidence REAL DEFAULT 0",
                 "ALTER TABLE papers ADD COLUMN is_scanned INTEGER DEFAULT 0",
+                # 阶段 B：所有业务表加归属。默认 '' 是刻意的 fail-closed——
+                # 老库里的存量行在 migrate_add_users.py 跑之前不属于任何人，
+                # 任何带 user_id 过滤的查询都看不到它们，不会有数据外泄。
+                *[f"ALTER TABLE {t} ADD COLUMN user_id TEXT NOT NULL DEFAULT ''"
+                  for t in ("papers", "chunks", "refs", "translations", "runs",
+                            "graph_cache", "arxiv_tracks", "jobs", "track_runs")],
             ):
                 try:
                     conn.execute(stmt)
                 except sqlite3.OperationalError:
                     pass
-            # 索引必须在补列之后建：老库的 papers 还没有 category 列，
-            # 把这条写进 SCHEMA_SQLITE 会在 executescript 阶段就报 no such column。
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_papers_category "
-                         "ON papers(category)")
+            # 索引必须在补列之后建：老库的 papers 还没有 category / user_id 列，
+            # 把这两条写进 SCHEMA_SQLITE 会在 executescript 阶段就报 no such column。
+            for stmt in (
+                "CREATE INDEX IF NOT EXISTS idx_papers_category ON papers(category)",
+                "CREATE INDEX IF NOT EXISTS idx_papers_user_created "
+                "ON papers(user_id, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_papers_user_category "
+                "ON papers(user_id, category)",
+                "CREATE INDEX IF NOT EXISTS idx_chunks_user_paper "
+                "ON chunks(user_id, paper_id, seq)",
+                "CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_runs_user ON runs(user_id, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_tracks_user_rel "
+                "ON arxiv_tracks(user_id, relevance DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
+                "CREATE INDEX IF NOT EXISTS idx_vcodes_lookup "
+                "ON verification_codes(account, purpose, sent_at DESC)",
+            ):
+                conn.execute(stmt)
+            # content_hash 唯一约束改成 (user_id, content_hash)：两个用户各自上传
+            # 同一篇论文是合法场景，旧的全局唯一索引会直接把第二个人的入库打回。
+            #
+            # 老库里已有重复时降级为普通索引，去重后再启动会自动升级。这里必须
+            # 同时捕获 IntegrityError：存量库里同一个 user_id 下确实存在重复
+            # content_hash（历史重复上传），CREATE UNIQUE INDEX 会直接抛完整性
+            # 错误而不是 OperationalError——只捕前者会让启动/迁移整个挂掉。
+            try:
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_papers_user_content_hash "
+                    "ON papers(user_id, content_hash) "
+                    "WHERE content_hash IS NOT NULL AND content_hash <> ''")
+            except (sqlite3.OperationalError, sqlite3.IntegrityError):
+                # 半途失败可能留下一个残缺索引，先清掉再建普通索引
+                conn.execute("DROP INDEX IF EXISTS uq_papers_user_content_hash")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_papers_user_content_hash "
+                    "ON papers(user_id, content_hash)")
             conn.execute("UPDATE runs SET status='interrupted' WHERE status='running'")
         return
 
@@ -534,33 +673,51 @@ def _init_pg_schema(pool) -> None:
             "ALTER TABLE papers ADD COLUMN IF NOT EXISTS category_source TEXT DEFAULT 'rule'",
             "ALTER TABLE papers ADD COLUMN IF NOT EXISTS category_confidence REAL DEFAULT 0",
             "ALTER TABLE papers ADD COLUMN IF NOT EXISTS is_scanned INTEGER DEFAULT 0",
+            # 阶段 B：老库补归属列。新库的 CREATE TABLE 已带 REFERENCES，
+            # 这里刻意不带外键约束——给存量行加 FK 要求被引用的 users 行已存在，
+            # 而存量归属要等 migrate_add_users.py 才确定。级联清理由应用层负责
+            # （services/purge.py），不依赖数据库级 ON DELETE。
+            *[f"ALTER TABLE {t} ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT ''"
+              for t in ("papers", "chunks", "refs", "translations", "runs",
+                        "graph_cache", "arxiv_tracks", "jobs", "track_runs")],
         ):
             conn.raw.execute(stmt)
         # 分类筛选条按 category 过滤，文库上百篇时也不该全表扫
         conn.raw.execute(
             "CREATE INDEX IF NOT EXISTS idx_papers_category ON papers(category)")
-        # content_hash 索引：按数据现状自适应。历史重复库用普通索引（去重后
-        # 重新 init_db 会自动升级为唯一索引），无重复则建唯一索引防再次污染。
+        conn.raw.execute(
+            "CREATE INDEX IF NOT EXISTS idx_papers_user_created "
+            "ON papers(user_id, created_at DESC)")
+        conn.raw.execute(
+            "CREATE INDEX IF NOT EXISTS idx_papers_user_category "
+            "ON papers(user_id, category)")
+        # content_hash 唯一索引从「全局」改成「按用户」：多租户下两个用户可以
+        # 各自上传同一篇论文，旧的全局唯一索引会误伤第二个人（提示词 4.1 明确要求）。
+        # 按数据现状自适应：已有重复就降级成普通索引，去重后重启自动升级。
         dup = conn.raw.execute(
-            "SELECT COUNT(*) AS n FROM (SELECT content_hash FROM papers "
+            "SELECT COUNT(*) AS n FROM (SELECT user_id, content_hash FROM papers "
             "WHERE content_hash IS NOT NULL AND content_hash <> '' "
-            "GROUP BY content_hash HAVING COUNT(*) > 1) d").fetchone()["n"]
-        want = ("uq_papers_content_hash" if not dup else "idx_papers_content_hash")
-        drop = ("idx_papers_content_hash" if not dup else "uq_papers_content_hash")
+            "GROUP BY user_id, content_hash HAVING COUNT(*) > 1) d").fetchone()["n"]
+        want = ("uq_papers_user_content_hash" if not dup
+                else "idx_papers_user_content_hash")
         existing = {r["indexname"] for r in conn.raw.execute(
             "SELECT indexname FROM pg_indexes WHERE tablename='papers'").fetchall()}
         # 已经是目标索引就什么都不做：DROP + CREATE 每次启动都取排他锁，
         # 既阻塞并发查询，也让两个 worker 有互相死锁的机会。
         if want not in existing:
-            conn.raw.execute(f"DROP INDEX IF EXISTS {drop}")
+            conn.raw.execute(f"DROP INDEX IF EXISTS {want}")
             if dup:
                 conn.raw.execute(
-                    "CREATE INDEX idx_papers_content_hash ON papers(content_hash) "
-                    "WHERE content_hash IS NOT NULL AND content_hash <> ''")
+                    "CREATE INDEX idx_papers_user_content_hash "
+                    "ON papers(user_id, content_hash)")
             else:
                 conn.raw.execute(
-                    "CREATE UNIQUE INDEX uq_papers_content_hash ON papers(content_hash) "
+                    "CREATE UNIQUE INDEX uq_papers_user_content_hash "
+                    "ON papers(user_id, content_hash) "
                     "WHERE content_hash IS NOT NULL AND content_hash <> ''")
+        # 旧的全局唯一索引必须拆掉，否则「B 上传 A 已传过的同一篇」会撞唯一约束
+        conn.raw.execute("DROP INDEX IF EXISTS uq_papers_content_hash")
+        conn.raw.execute("DROP INDEX IF EXISTS idx_papers_content_hash")
 
 
 def query(sql: str, params: Iterable[Any] = ()) -> list[Any]:
@@ -575,6 +732,23 @@ def execute(sql: str, params: Iterable[Any] = ()) -> None:
 
 def row_to_dict(row: Any) -> dict:
     return {k: row[k] for k in row.keys()}
+
+
+def as_bool(value: Any) -> Any:
+    """布尔列的写库参数：PG 是 BOOLEAN（要 True/False），SQLite 是 INTEGER（要 1/0）。
+
+    psycopg 不会把 int 1 自动转成 boolean（会报 column is of type boolean
+    but expression is of type integer），所以写库必须过这一层；
+    读库方向不用转——两种后端读出来的值 `int(x or 0)` 都能安全处理。
+    """
+    return bool(value) if IS_PG else (1 if value else 0)
+
+
+def bool_sql(column: str, truthy: bool = True) -> str:
+    """生成布尔列的 SQL 片段：PG 用 `col`/`NOT col`，SQLite 用 `col=1`/`col=0`。"""
+    if IS_PG:
+        return column if truthy else f"NOT {column}"
+    return f"{column}={'1' if truthy else '0'}"
 
 
 def loads(value: Any, default: Any) -> Any:

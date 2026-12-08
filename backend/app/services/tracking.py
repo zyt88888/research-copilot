@@ -15,7 +15,7 @@ import socket
 import threading
 import time
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import numpy as np
 import requests
@@ -57,10 +57,16 @@ def _iso(ts: float) -> str:
 # --------------------------------------------------------------------------
 # 文献库画像
 # --------------------------------------------------------------------------
-def library_profile() -> dict:
-    """本地库的主题画像：逐篇向量 + 均值向量 + 作者集合。"""
-    rows = query("SELECT id,title,abstract,authors,year FROM papers")
-    key = (len(rows), store._version)
+def library_profile(user_id: str) -> dict:
+    """该用户文献库的主题画像：逐篇向量 + 均值向量 + 作者集合。
+
+    画像决定「给你推什么」。阶段 B 前它读全表 papers——A 打开追踪页看到的
+    推荐是按 B 的研究方向算出来的，连标题都来自 B 的库（泄漏点 11）。
+    缓存 key 也带 user_id：只按 (篇数, 全局版本号) 缓存会让 A 拿到 B 的画像。
+    """
+    rows = query("SELECT id,title,abstract,authors,year FROM papers WHERE user_id=?",
+                 (user_id,))
+    key = (user_id, len(rows), store._version)
     if _profile_cache.get("key") == key and _profile_cache.get("data"):
         return _profile_cache["data"]
     if not rows:
@@ -96,8 +102,8 @@ def library_profile() -> dict:
     return data
 
 
-def _topic_terms() -> list[str]:
-    rows = query("SELECT title,abstract FROM papers")
+def _topic_terms(user_id: str) -> list[str]:
+    rows = query("SELECT title,abstract FROM papers WHERE user_id=?", (user_id,))
     docs = [f"{r['title'] or ''} {r['abstract'] or ''}" for r in rows]
     if not docs:
         return []
@@ -125,9 +131,9 @@ def _topic_terms() -> list[str]:
     return out
 
 
-def topics(max_groups: int = 3, per_group: int = 3) -> list[dict]:
-    """把本地库的高频主题词拼成 arXiv OR 查询。"""
-    terms = _topic_terms()[:max_groups * per_group]
+def topics(user_id: str, max_groups: int = 3, per_group: int = 3) -> list[dict]:
+    """把该用户文献库的高频主题词拼成 arXiv OR 查询。"""
+    terms = _topic_terms(user_id)[:max_groups * per_group]
     groups = []
     for i in range(0, len(terms), per_group):
         chunk = terms[i:i + per_group]
@@ -250,13 +256,26 @@ def _reasons(item: dict, vec: np.ndarray, profile: dict, rel: float) -> list[str
 # --------------------------------------------------------------------------
 # 刷新追踪
 # --------------------------------------------------------------------------
-def _record_run(started: str, found: int, added: int, status: str, message: str) -> None:
-    execute("INSERT INTO track_runs(started_at,finished_at,found,added,status,message) "
-            "VALUES(?,?,?,?,?,?)",
-            (started, _now(), found, added, status, message[:500]))
+def _track_id(user_id: str, base_id: str | None) -> str:
+    """追踪行主键：`{arxiv_id}@{user_id 前 8 位}`。
+
+    为什么不用复合主键：`arxiv_tracks.id` 是 TEXT PRIMARY KEY，改成
+    (user_id, id) 复合主键要重建表并重写所有 ON CONFLICT；把归属编进 id
+    既保持「一个 ON CONFLICT(id) 走天下」，又让两个用户订阅同一篇论文
+    各自有独立一行（提示词 4.9 第 11 条：每用户独立订阅）。
+    """
+    return f"{base_id or 'unknown'}@{user_id[:8]}"
 
 
-def refresh(queries: list[str] | None = None, limit_per_query: int | None = None,
+def _record_run(user_id: str, started: str, found: int, added: int,
+                status: str, message: str) -> None:
+    execute("INSERT INTO track_runs(user_id,started_at,finished_at,found,added,"
+            "status,message) VALUES(?,?,?,?,?,?,?)",
+            (user_id, started, _now(), found, added, status, message[:500]))
+
+
+def refresh(user_id: str, queries: list[str] | None = None,
+            limit_per_query: int | None = None,
             search_fn=None, code_lookup=None) -> dict:
     """检索 arXiv 最新论文 → 计算相关度 → 写入追踪表。
 
@@ -268,14 +287,16 @@ def refresh(queries: list[str] | None = None, limit_per_query: int | None = None
     started = _now()
     try:
         groups = ([{"query": q, "terms": [q]} for q in queries if q.strip()]
-                  if queries else topics())
-        profile = library_profile()
+                  if queries else topics(user_id))
+        profile = library_profile(user_id)
         if not groups:
-            _record_run(started, 0, 0, "skipped", "本地文献库为空，无法提炼追踪主题")
+            _record_run(user_id, started, 0, 0, "skipped",
+                        "本地文献库为空，无法提炼追踪主题")
             return {"status": "skipped", "found": 0, "new": 0,
                     "message": "本地文献库为空：先上传论文，系统才能按你的研究方向追踪 arXiv"}
         if profile.get("profile") is None:
-            _record_run(started, 0, 0, "skipped", "文献库缺少可用于计算相关度的文本")
+            _record_run(user_id, started, 0, 0, "skipped",
+                        "文献库缺少可用于计算相关度的文本")
             return {"status": "skipped", "found": 0, "new": 0,
                     "message": "文献库缺少标题/摘要，无法计算相关度"}
 
@@ -296,12 +317,14 @@ def refresh(queries: list[str] | None = None, limit_per_query: int | None = None
                 h["_topic"] = g["terms"]
                 found[bid] = h
 
-        existing = {arxiv.base_id(p.get("arxiv_id")) for p in store.list_papers()}
+        existing = {arxiv.base_id(p.get("arxiv_id"))
+                    for p in store.list_papers(user_id)}
         items = [h for bid, h in found.items() if bid not in existing][:MAX_TRACKS]
         if not items:
             msg = "没有检索到新的 arXiv 论文" + ("；部分请求失败：" + "；".join(errors[:2])
                                                  if errors else "")
-            _record_run(started, len(found), 0, "ok" if not errors else "partial", msg)
+            _record_run(user_id, started, len(found), 0,
+                        "ok" if not errors else "partial", msg)
             return {"status": "ok" if not errors else "partial", "found": len(found),
                     "new": 0, "message": msg, "topics": [g["terms"] for g in groups],
                     "items": []}
@@ -350,7 +373,7 @@ def refresh(queries: list[str] | None = None, limit_per_query: int | None = None
             reasons = _reasons(h, vectors[i], profile, rel)
             bid = arxiv.base_id(h.get("arxiv_id"))
             row = {
-                "id": bid,
+                "id": _track_id(user_id, bid),
                 "arxiv_id": h.get("arxiv_id"),
                 "title": h.get("title") or "",
                 "summary": h.get("summary") or "",
@@ -369,15 +392,16 @@ def refresh(queries: list[str] | None = None, limit_per_query: int | None = None
                 "embedding": encode_vector(vectors[i]),
                 "fetched_at": _now(),
             }
-            existed = query("SELECT 1 FROM arxiv_tracks WHERE id=?", (bid,))
-            _upsert(row)
+            existed = query("SELECT 1 FROM arxiv_tracks WHERE id=?", (row["id"],))
+            _upsert(user_id, row)
             if not existed:
                 added += 1
             rows.append(row)
 
         msg = f"检索到 {len(found)} 篇最新论文，新增 {added} 篇候选" + \
               ("；部分请求失败：" + "；".join(errors[:2]) if errors else "")
-        _record_run(started, len(found), added, "ok" if not errors else "partial", msg)
+        _record_run(user_id, started, len(found), added,
+                    "ok" if not errors else "partial", msg)
         _last_run_error = ""
         return {
             "status": "ok" if not errors else "partial",
@@ -391,17 +415,18 @@ def refresh(queries: list[str] | None = None, limit_per_query: int | None = None
         }
     except Exception as exc:
         _last_run_error = str(exc)
-        _record_run(started, 0, 0, "error", str(exc))
+        _record_run(user_id, started, 0, 0, "error", str(exc))
         return {"status": "error", "message": f"追踪失败：{exc}"}
     finally:
         _refresh_lock.release()
 
 
-def _upsert(row: dict) -> None:
+def _upsert(user_id: str, row: dict) -> None:
     execute(
-        "INSERT INTO arxiv_tracks(id,arxiv_id,title,summary,authors,year,published,pdf_url,"
-        "categories,comment,code_repo,code_stars,code_source,relevance,reasons,topics,"
-        "embedding,status,fetched_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?) "
+        "INSERT INTO arxiv_tracks(id,user_id,arxiv_id,title,summary,authors,year,"
+        "published,pdf_url,categories,comment,code_repo,code_stars,code_source,"
+        "relevance,reasons,topics,embedding,status,fetched_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'new',?) "
         "ON CONFLICT(id) DO UPDATE SET "
         "arxiv_id=excluded.arxiv_id,title=excluded.title,summary=excluded.summary,"
         "authors=excluded.authors,year=excluded.year,published=excluded.published,"
@@ -411,7 +436,7 @@ def _upsert(row: dict) -> None:
         "code_source=COALESCE(excluded.code_source,arxiv_tracks.code_source),"
         "relevance=excluded.relevance,reasons=excluded.reasons,topics=excluded.topics,"
         "embedding=excluded.embedding,fetched_at=excluded.fetched_at",
-        (row["id"], row["arxiv_id"], row["title"], row["summary"],
+        (row["id"], user_id, row["arxiv_id"], row["title"], row["summary"],
          json.dumps(row["authors"], ensure_ascii=False), row["year"], row["published"],
          row["pdf_url"], json.dumps(row["categories"], ensure_ascii=False),
          row["comment"], row["code_repo"], row["code_stars"], row["code_source"],
@@ -440,8 +465,9 @@ def _votes(user_id: str) -> dict[str, int]:
     return {r["target_id"]: r["vote"] for r in rows}
 
 
-def list_tracks(user_id: str = "default", limit: int = 30) -> dict:
-    rows = query("SELECT * FROM arxiv_tracks WHERE status != 'ignored'")
+def list_tracks(user_id: str, limit: int = 30) -> dict:
+    rows = query("SELECT * FROM arxiv_tracks WHERE user_id=? AND status != 'ignored'",
+                 (user_id,))
     mine = _votes(user_id)
     totals = {r["target_id"]: {"likes": r["likes"], "dislikes": r["dislikes"]}
               for r in query(
@@ -508,7 +534,8 @@ def list_tracks(user_id: str = "default", limit: int = 30) -> dict:
             "personalized": bool(liked_vecs or disliked_vecs)}
 
 
-def set_feedback(track_id: str, vote: int, user_id: str = "default") -> dict:
+def set_feedback(user_id: str, track_id: str, vote: int) -> dict:
+    """点赞/踩/取消。user_id 由会话注入，不再来自请求体（泄漏点 14）。"""
     vote = 1 if vote > 0 else (-1 if vote < 0 else 0)
     if vote == 0:
         execute("DELETE FROM feedback WHERE user_id=? AND target_type='track' "
@@ -522,53 +549,63 @@ def set_feedback(track_id: str, vote: int, user_id: str = "default") -> dict:
     return {"ok": True, "track_id": track_id, "vote": vote}
 
 
-def delete_track(track_id: str) -> bool:
-    """删除一条追踪及其反馈；返回是否确实删到了记录。"""
+def delete_track(user_id: str, track_id: str) -> bool:
+    """删除一条追踪及其反馈；返回是否确实删到了记录。非本人 → False（接口 404）。"""
     with get_conn() as conn:
-        row = conn.execute("SELECT id FROM arxiv_tracks WHERE id=?", (track_id,)).fetchone()
+        row = conn.execute("SELECT id FROM arxiv_tracks WHERE id=? AND user_id=?",
+                           (track_id, user_id)).fetchone()
         if not row:
             return False
-        conn.execute("DELETE FROM arxiv_tracks WHERE id=?", (track_id,))
-        conn.execute("DELETE FROM feedback WHERE target_type='track' AND target_id=?",
-                     (track_id,))
+        conn.execute("DELETE FROM arxiv_tracks WHERE id=? AND user_id=?",
+                     (track_id, user_id))
+        conn.execute("DELETE FROM feedback WHERE user_id=? AND target_type='track' "
+                     "AND target_id=?", (user_id, track_id))
     return True
 
 
-def clear_tracks() -> int:
-    """清空全部追踪与相关反馈，返回删除条数。"""
+def clear_tracks(user_id: str) -> int:
+    """清空该用户的追踪与相关反馈，返回删除条数。"""
     with get_conn() as conn:
-        n = conn.execute("SELECT COUNT(*) AS n FROM arxiv_tracks").fetchone()["n"]
-        conn.execute("DELETE FROM arxiv_tracks")
-        conn.execute("DELETE FROM feedback WHERE target_type='track'")
+        n = conn.execute("SELECT COUNT(*) AS n FROM arxiv_tracks WHERE user_id=?",
+                         (user_id,)).fetchone()["n"]
+        conn.execute("DELETE FROM arxiv_tracks WHERE user_id=?", (user_id,))
+        conn.execute("DELETE FROM feedback WHERE user_id=? AND target_type='track'",
+                     (user_id,))
     return int(n)
 
 
-def add_to_library(track_id: str) -> dict:
-    rows = query("SELECT * FROM arxiv_tracks WHERE id=?", (track_id,))
+def add_to_library(user_id: str, track_id: str) -> dict:
+    rows = query("SELECT * FROM arxiv_tracks WHERE id=? AND user_id=?",
+                 (track_id, user_id))
     if not rows:
         return {"error": "追踪记录不存在"}
     aid = rows[0]["arxiv_id"]
     if not aid:
         return {"error": "该记录缺少 arXiv id，无法自动下载"}
-    res = ingest.fetch_and_ingest(aid)
+    res = ingest.fetch_and_ingest(user_id, aid)
     if res.get("status") in ("ok", "exists", "duplicate"):
-        execute("UPDATE arxiv_tracks SET status='added', paper_id=? WHERE id=?",
-                (res.get("paper_id"), track_id))
+        # paper_id 只会指向该用户自己的论文（fetch_and_ingest 已按 user 入库）
+        execute("UPDATE arxiv_tracks SET status='added', paper_id=? WHERE id=? AND user_id=?",
+                (res.get("paper_id"), track_id, user_id))
     return res
 
 
-def status(user_id: str = "default") -> dict:
-    runs = query("SELECT * FROM track_runs ORDER BY id DESC LIMIT 1")
+def status(user_id: str) -> dict:
+    runs = query("SELECT * FROM track_runs WHERE user_id=? ORDER BY id DESC LIMIT 1",
+                 (user_id,))
     last = dict(runs[0]) if runs else None
-    total = query("SELECT COUNT(*) AS n FROM arxiv_tracks")[0]["n"]
-    fresh = query("SELECT COUNT(*) AS n FROM arxiv_tracks WHERE status='new'")[0]["n"]
-    with_ctx = query("SELECT COUNT(*) AS n FROM papers")[0]["n"]
+    total = query("SELECT COUNT(*) AS n FROM arxiv_tracks WHERE user_id=?",
+                  (user_id,))[0]["n"]
+    fresh = query("SELECT COUNT(*) AS n FROM arxiv_tracks WHERE user_id=? "
+                  "AND status='new'", (user_id,))[0]["n"]
+    with_ctx = query("SELECT COUNT(*) AS n FROM papers WHERE user_id=?",
+                     (user_id,))[0]["n"]
     lease = query("SELECT expires_at FROM scheduler_lease WHERE key='arxiv_tracking'")
     return {
         "enabled": TRACKING_ENABLED,
         "interval_hours": INTERVAL_HOURS,
         "library_papers": with_ctx,
-        "topics": [g["terms"] for g in topics()],
+        "topics": [g["terms"] for g in topics(user_id)],
         "tracks": total,
         "new": fresh,
         "last_run": last,
@@ -595,14 +632,26 @@ def _acquire_lease(key: str, ttl_seconds: float) -> bool:
         return cur.rowcount > 0
 
 
+def _active_user_ids() -> list[str]:
+    """有文献库的用户：没上传过论文的用户，追踪页只会显示「先上传论文」。"""
+    rows = query("SELECT DISTINCT user_id FROM papers WHERE user_id <> ''")
+    return [r["user_id"] for r in rows]
+
+
 def _loop() -> None:
+    global _last_run_error
     time.sleep(20)  # 等 NMT/OCR 预热，避免和启动请求抢资源
     while True:
         try:
             if _acquire_lease("arxiv_tracking", INTERVAL_HOURS * 3600):
-                refresh()
+                # 按用户逐个刷新（提示词 4.9 第 11 条）。arXiv 侧没有「批量
+                # 按用户画像打分」的接口，只能各算各的；单个用户失败不影响其他人。
+                for uid in _active_user_ids():
+                    try:
+                        refresh(uid)
+                    except Exception as exc:
+                        _last_run_error = str(exc)
         except Exception as exc:  # 后台线程不能静默退出
-            global _last_run_error
             _last_run_error = str(exc)
         time.sleep(300)
 

@@ -27,11 +27,11 @@ def _norm_repo(url: str) -> str:
     return f"{parts[0]}/{parts[1]}" if len(parts) >= 2 else ""
 
 
-def find_repos(paper_id: str, limit: int = 5) -> list[str]:
+def find_repos(user_id: str, paper_id: str, limit: int = 5) -> list[str]:
     """从论文正文与摘要中抽取去重后的 GitHub 仓库全名。"""
-    meta = paper_meta(paper_id) or {}
+    meta = paper_meta(user_id, paper_id) or {}
     texts = [meta.get("abstract") or ""]
-    texts += [c.get("text") or "" for c in chunks_of(paper_id)]
+    texts += [c.get("text") or "" for c in chunks_of(user_id, paper_id)]
     seen: list[str] = []
     for t in texts:
         for m in GITHUB_RE.findall(t or ""):
@@ -78,11 +78,11 @@ def repo_stats(full_name: str) -> dict:
     return out
 
 
-def reproducibility(paper_id: str) -> dict:
-    meta = paper_meta(paper_id) or {}
+def reproducibility(user_id: str, paper_id: str) -> dict:
+    meta = paper_meta(user_id, paper_id) or {}
     if not meta:
         return {"error": f"未找到论文 {paper_id}"}
-    repos = [repo_stats(n) for n in find_repos(paper_id)]
+    repos = [repo_stats(n) for n in find_repos(user_id, paper_id)]
     live = [r for r in repos if r.get("found")]
     if not live:
         verdict, score = "正文中未发现可访问的官方代码仓库", 0
@@ -112,7 +112,7 @@ def _ref_base_id(arxiv_id: str | None) -> str:
     return m.group(1) if m else ""
 
 
-def recommend(paper_id: str, top_k: int = 5) -> dict:
+def recommend(user_id: str, paper_id: str, top_k: int = 5) -> dict:
     """推荐库内相似论文：混合检索召回 → 引用关系/共同作者/开源代码加权重排。
 
     推荐理由只使用可核实信号（本文是否直接引用、是否共同作者、正文是否给出仓库、
@@ -120,14 +120,14 @@ def recommend(paper_id: str, top_k: int = 5) -> dict:
     """
     from ..utils import keyword_overlap
 
-    meta = paper_meta(paper_id) or {}
+    meta = paper_meta(user_id, paper_id) or {}
     if not meta:
         return {"error": f"未找到论文 {paper_id}"}
     query = f"{meta.get('title', '')} {(meta.get('abstract') or '')[:400]}"
     # per_paper=1：每篇只取最相关的一段，保证候选覆盖多篇论文而不是被单篇长文淹没
-    hits = hybrid_search(query, None, top_k=40, per_paper=1)
+    hits = hybrid_search(user_id, query, None, top_k=40, per_paper=1)
     agg: dict[str, dict] = {}
-    papers = {p["id"]: p for p in list_papers()}
+    papers = {p["id"]: p for p in list_papers(user_id)}
     for h in hits:
         pid = h.get("paper_id")
         if not pid or pid == paper_id:
@@ -152,7 +152,7 @@ def recommend(paper_id: str, top_k: int = 5) -> dict:
                 "items": []}
 
     max_score = max(x["score"] for x in ranked) or 1.0
-    cur_refs = refs_of(paper_id)
+    cur_refs = refs_of(user_id, paper_id)
     ref_arxiv = {_ref_base_id(r.get("arxiv_id")) for r in cur_refs}
     ref_arxiv.discard("")
     ref_titles = [r.get("title") for r in cur_refs if r.get("title")]
@@ -169,7 +169,7 @@ def recommend(paper_id: str, top_k: int = 5) -> dict:
         cited = bool(cand_base and cand_base in ref_arxiv) or any(
             keyword_overlap(item["title"], t) >= 0.72 for t in ref_titles)
         same_author = sorted(cur_authors & _surnames(cand.get("authors")))
-        repos = find_repos(item["paper_id"], limit=2)  # 只做正文正则，不发网络请求
+        repos = find_repos(user_id, item["paper_id"], limit=2)  # 只做正文正则，不发网络请求
         recent = bool(cand.get("year") and cur_year and int(cand["year"]) >= int(cur_year) - 2)
 
         if cited:

@@ -19,10 +19,15 @@ from pathlib import Path
 
 import pymupdf
 
-from ..settings import DATA_DIR
+from ..settings import DATA_DIR, user_subdir
 from .store import paper_meta, resolve_pdf_path
 
+# 老的全局目录只读兼容（存量论文封面已生成在这里，不必搬）
 THUMB_DIR = Path(DATA_DIR) / "thumbnails"
+
+
+def thumb_dir(user_id: str) -> Path:
+    return user_subdir(user_id, "thumbnails")
 
 IMG_NAME_RE = r"^[\w\-]+_cover\.png$"
 
@@ -55,12 +60,13 @@ def _is_footer_line(txt: str) -> bool:
     return False
 
 
-def cover_path(paper_id: str) -> Path:
-    return THUMB_DIR / f"{paper_id}_cover.png"
+def cover_path(user_id: str, paper_id: str) -> Path:
+    """该用户目录下的封面路径。文件名仍带 paper_id，便于人工排查。"""
+    return thumb_dir(user_id) / f"{paper_id}_cover.png"
 
 
-def has_cover(paper_id: str) -> bool:
-    return cover_path(paper_id).is_file()
+def has_cover(user_id: str, paper_id: str) -> bool:
+    return cover_path(user_id, paper_id).is_file()
 
 
 def _content_bbox(page: pymupdf.Page) -> pymupdf.Rect | None:
@@ -142,20 +148,20 @@ def _content_bbox(page: pymupdf.Page) -> pymupdf.Rect | None:
     return bbox
 
 
-def generate(paper_id: str, force: bool = False) -> Path | None:
+def generate(user_id: str, paper_id: str, force: bool = False) -> Path | None:
     """v3：6× 渲染 + 彻底的页眉页脚过滤 + PNG 无损压缩。"""
-    out = cover_path(paper_id)
+    out = cover_path(user_id, paper_id)
     if out.is_file() and not force:
         return out
 
-    meta = paper_meta(paper_id)
+    meta = paper_meta(user_id, paper_id)
     if not meta:
         return None
     path = resolve_pdf_path(meta)
     if not path:
         return None
 
-    THUMB_DIR.mkdir(parents=True, exist_ok=True)
+    out.parent.mkdir(parents=True, exist_ok=True)
 
     try:
         with pymupdf.open(path) as doc:

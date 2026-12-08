@@ -175,43 +175,46 @@ def sections_of(chunks: list[dict] | None, limit: int = 3) -> list[str]:
     return out
 
 
-def apply_to_paper(paper_id: str, result: dict, force: bool = False) -> bool:
+def apply_to_paper(user_id: str, paper_id: str, result: dict,
+                   force: bool = False) -> bool:
     """把分类结果写回 papers；`category_source='manual'` 且非 force 时拒绝覆盖。
 
     返回是否真的写入，便于调用方统计「跳过几篇人工标注」。
     """
     if not force:
-        rows = query("SELECT category_source FROM papers WHERE id=?", (paper_id,))
+        rows = query("SELECT category_source FROM papers WHERE id=? AND user_id=?",
+                     (paper_id, user_id))
         if rows and (rows[0]["category_source"] or "") == "manual":
             return False
     execute(
         "UPDATE papers SET category=?, category_source=?, "
-        "category_confidence=? WHERE id=?",
+        "category_confidence=? WHERE id=? AND user_id=?",
         (result["category"], result["source"],
-         float(result.get("confidence") or 0), paper_id))
+         float(result.get("confidence") or 0), paper_id, user_id))
     return True
 
 
-def set_manual(paper_id: str, category: str) -> bool:
+def set_manual(user_id: str, paper_id: str, category: str) -> bool:
     """用户手动改分类：source 固定 manual，后续重跑不覆盖。"""
     if category not in CATEGORY_LABELS:
         return False
     execute(
         "UPDATE papers SET category=?, category_source='manual', "
-        "category_confidence=1.0 WHERE id=?", (category, paper_id))
+        "category_confidence=1.0 WHERE id=? AND user_id=?",
+        (category, paper_id, user_id))
     return True
 
 
-def classify_paper(paper_id: str, force: bool = False) -> dict | None:
+def classify_paper(user_id: str, paper_id: str, force: bool = False) -> dict | None:
     """按库内已有信息给单篇论文分类（回填脚本用）。"""
     rows = query("SELECT title, abstract, meta, category_source FROM papers "
-                 "WHERE id=?", (paper_id,))
+                 "WHERE id=? AND user_id=?", (paper_id, user_id))
     if not rows:
         return None
     row = rows[0]
     meta = loads(row["meta"], {})
     sections = [t for t in (meta.get("toc") or [])[:3] if isinstance(t, str)]
     result = classify_text(row["title"] or "", row["abstract"] or "", sections)
-    applied = apply_to_paper(paper_id, result, force=force)
+    applied = apply_to_paper(user_id, paper_id, result, force=force)
     result["applied"] = applied
     return result

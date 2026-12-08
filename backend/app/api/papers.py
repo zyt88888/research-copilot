@@ -17,12 +17,14 @@ from concurrent.futures import TimeoutError as FuturesTimeout
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
-from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
+from fastapi import (APIRouter, Body, Depends, File, Form, HTTPException, Request,
+                     UploadFile)
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from ..db import get_conn
-from ..settings import EMBEDDING_DIM, UPLOAD_DIR
+from ..deps import get_current_user
+from ..settings import EMBEDDING_DIM, user_subdir
 from ..services import (citation_quality, classify, dedup, drill, figures, jobs, parse_worker,
                         pdf_parser, store)
 
@@ -119,7 +121,8 @@ def _check_cancel(job_id: str) -> None:
 
 @router.get("")
 def list_(request: Request, q: str | None = None, category: str | None = None,
-          cursor: str | None = None, limit: int = 30):
+          cursor: str | None = None, limit: int = 30,
+          user: dict = Depends(get_current_user)):
     """文库列表：瘦字段 + 关键词/分类过滤 + 游标分页。
 
     阶段 A 起返回体只含 9 个字段（id/title/category/year/num_pages/status/
@@ -135,54 +138,66 @@ def list_(request: Request, q: str | None = None, category: str | None = None,
     `next_cursor`（已展示条数的十进制串，为空表示从头开始）。
     """
     if "gzip" in (request.headers.get("accept-encoding") or "").lower():
-        return Response(content=store.list_papers_gzip(q, category, limit, cursor),
+        return Response(content=store.list_papers_gzip(user["id"], q, category,
+                                                       limit, cursor),
                         media_type="application/json",
                         headers={"Content-Encoding": "gzip",
                                  "Vary": "Accept-Encoding"})
-    return Response(content=store.list_papers_payload(q, category, limit, cursor),
+    return Response(content=store.list_papers_payload(user["id"], q, category,
+                                                      limit, cursor),
                     media_type="application/json")
 
 
 @router.get("/categories")
-def list_categories():
-    """分类字典：前端筛选条直接按这个渲染，避免前后端各写一份中文名。"""
+def list_categories(user: dict = Depends(get_current_user)):
+    """分类字典：前端筛选条直接按这个渲染，避免前后端各写一份中文名。
+
+    内容本身是固定的 7 个大类（不含任何用户数据），但仍要求登录：业务接口
+    一律挂在鉴权之后，避免「这个没数据所以不用鉴权」的口子被后来人照抄。
+    """
     return {"categories": [{"key": k, "label": v}
                            for k, v in classify.CATEGORY_LABELS.items()]}
 
 
 @router.get("/{paper_id}/summary")
-def paper_summary(paper_id: str):
+def paper_summary(paper_id: str, user: dict = Depends(get_current_user)):
     """折叠行展开时调用：摘要、作者、venue、封面、TOC 前 10 条、分类来源。"""
-    data = store.paper_summary(paper_id)
+    data = store.paper_summary(user["id"], paper_id)
     if not data:
         raise HTTPException(status_code=404, detail="论文不存在")
     return data
 
 
 @router.patch("/{paper_id}/category")
-def update_category(paper_id: str, payload: dict):
-    """手动改分类：source 置 manual，之后重跑分类（含重新解析）不会覆盖。"""
+def update_category(paper_id: str, payload: dict,
+                    user: dict = Depends(get_current_user)):
+    """手动改分类：source 置 manual，之后重跑分类（含重新解析）不会覆盖。
+
+    归属校验放在参数校验**之前**：否则拿别人的 paper_id 配一个非法分类，
+    会先收到 400「分类只能是…」——这个提示已经泄露了「请求到达了业务层」，
+    而且和「不存在的 id」表现不一致。越权一律先 404。
+    """
+    if not store.paper_meta(user["id"], paper_id, columns="id"):
+        raise HTTPException(status_code=404, detail="论文不存在")
     category = str((payload or {}).get("category") or "")
     if category not in classify.CATEGORY_LABELS:
         raise HTTPException(status_code=400,
                             detail="分类只能是：" + "、".join(classify.CATEGORIES))
-    if not store.paper_meta(paper_id, columns="id"):
-        raise HTTPException(status_code=404, detail="论文不存在")
-    classify.set_manual(paper_id, category)
-    store.bump_graph_version()
-    store.reset_list_cache()
+    classify.set_manual(user["id"], paper_id, category)
+    store.bump_graph_version(user["id"])
+    store.reset_list_cache(user["id"])
     return {"ok": True, "paper_id": paper_id, "category": category,
             "category_source": "manual"}
 
 
 @router.get("/stats")
-def stats():
+def stats(user: dict = Depends(get_current_user)):
     """单条聚合 SQL：不再逐篇 chunks_of() 全量读入 Python，也不触发 BM25 索引构建。
 
     响应字段向后兼容（papers / chunks / index），另补 refs/translations/
     ready_papers/ocr_chunks 便于前端与压测核对。
     """
-    s = store.library_stats()
+    s = store.library_stats(user["id"])
     return {
         "papers": s["papers"],
         "chunks": s["chunks"],
@@ -199,7 +214,8 @@ def stats():
 
 
 @router.get("/discover")
-def discover(query: str, limit: int = 10, source: str = "arxiv"):
+def discover(query: str, limit: int = 10, source: str = "arxiv",
+             user: dict = Depends(get_current_user)):
     """在线学术检索：source=arxiv（默认）| s2（Semantic Scholar）| both。
 
     返回候选论文元数据（不入库），可传给 fetch-arxiv 或 scripts/fetch_papers.py 入库。
@@ -228,7 +244,8 @@ def discover(query: str, limit: int = 10, source: str = "arxiv"):
 
 
 @router.post("/fetch-arxiv")
-def fetch_arxiv(arxiv_id: str = Form(...), force: bool = Form(False)):
+def fetch_arxiv(arxiv_id: str = Form(...), force: bool = Form(False),
+                user: dict = Depends(get_current_user)):
     """按 arXiv id 自动下载 PDF 并入库（赛题「给定论文名称/参考文献自动下钻下载」）。
 
     arxiv_id 可带版本后缀（如 1706.03762v7）或完整 URL。
@@ -237,29 +254,32 @@ def fetch_arxiv(arxiv_id: str = Form(...), force: bool = Form(False)):
     from ..services import ingest
 
     try:
-        return ingest.fetch_and_ingest(arxiv_id, force=force)
+        return ingest.fetch_and_ingest(user["id"], arxiv_id, force=force)
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.get("/{paper_id}")
-def get_paper(paper_id: str):
+def get_paper(paper_id: str, user: dict = Depends(get_current_user)):
     # 只取必要列，主键索引命中；机构信息走缓存，避免每次重读 PDF 首页
-    meta = store.paper_meta(paper_id, columns=store._DETAIL_COLUMNS)
+    meta = store.paper_meta(user["id"], paper_id, columns=store._DETAIL_COLUMNS)
     if not meta:
         raise HTTPException(status_code=404, detail="paper not found")
     # 机构信息由首页文本按关键词保守抽取（扫描件用 OCR 文本），不编造
-    meta["affiliations"] = store.affiliations_of(paper_id)
+    meta["affiliations"] = store.affiliations_of(user["id"], paper_id)
     return meta
 
 
 @router.get("/{paper_id}/figures")
-def list_figures(paper_id: str, limit: int = 40):
+def list_figures(paper_id: str, limit: int = 40,
+                 user: dict = Depends(get_current_user)):
     """列出论文中的图块（页码 + 图注），图片按需裁切。"""
-    figs = [c for c in store.chunks_of(paper_id, ("figure",))]
+    if not store.paper_meta(user["id"], paper_id, columns="id"):
+        raise HTTPException(status_code=404, detail="论文不存在")
+    figs = [c for c in store.chunks_of(user["id"], paper_id, ("figure",))]
     if not figs:
         # 老库没有 figure 块时退化为图注块（可据此向上裁切图像区域）
-        figs = [c for c in store.chunks_of(paper_id, ("caption",))
+        figs = [c for c in store.chunks_of(user["id"], paper_id, ("caption",))
                 if re.match(r"(?i)^\s*(?:figure|fig\.?)\s*\d+", c.get("text") or "")]
     out = []
     for i, c in enumerate(figs[:max(1, limit)]):
@@ -271,29 +291,29 @@ def list_figures(paper_id: str, limit: int = 40):
 
 
 @router.get("/{paper_id}/figures/{n}/image")
-def figure_image(paper_id: str, n: int):
+def figure_image(paper_id: str, n: int, user: dict = Depends(get_current_user)):
     """按需裁切第 n 张图并返回 PNG（同一图只裁一次，落盘缓存）。"""
-    r = figures.render(paper_id, n, with_ocr=False)
+    r = figures.render(user["id"], paper_id, n, with_ocr=False)
     if not r or not r.get("image_url"):
         raise HTTPException(status_code=404, detail=r.get("error") if r else "figure not found")
-    from ..services.figures import FIG_DIR
-    path = FIG_DIR / f"{paper_id}_fig{n}.png"
+    path = figures.fig_dir(user["id"]) / f"{paper_id}_fig{n}.png"
     if not path.exists():
         raise HTTPException(status_code=404, detail="图像裁切失败")
     return FileResponse(str(path), media_type="image/png")
 
 
 @router.get("/{paper_id}/export")
-def export_paper(paper_id: str, format: str = "md", lang: str = "both"):
+def export_paper(paper_id: str, format: str = "md", lang: str = "both",
+                 user: dict = Depends(get_current_user)):
     """整篇导出：Markdown / HTML，可选附加已缓存的逐段中文译文。"""
-    meta = store.paper_meta(paper_id)
+    meta = store.paper_meta(user["id"], paper_id)
     if not meta:
         raise HTTPException(status_code=404, detail="paper not found")
-    chunks = [c for c in store.chunks_of(paper_id)
+    chunks = [c for c in store.chunks_of(user["id"], paper_id)
               if c["kind"] in ("heading", "paragraph", "table", "formula", "caption", "ocr")]
     from ..db import query
-    rows = query("SELECT chunk_id,text FROM translations WHERE paper_id=? AND lang='zh'",
-                 (paper_id,))
+    rows = query("SELECT chunk_id,text FROM translations WHERE paper_id=? AND user_id=? "
+                 "AND lang='zh'", (paper_id, user["id"]))
     tx: dict[str, str] = {}
     for r in rows:
         cid = r["chunk_id"]
@@ -356,9 +376,13 @@ def _safe_name(title: str) -> str:
 
 
 @router.get("/{paper_id}/pdf")
-def download_original_pdf(paper_id: str):
-    """下载原始 PDF（保持原版式），用于对照阅读与存档。"""
-    meta = store.paper_meta(paper_id)
+def download_original_pdf(paper_id: str, user: dict = Depends(get_current_user)):
+    """下载原始 PDF（保持原版式），用于对照阅读与存档。
+
+    归属校验不能省（泄漏点 7）：paper_id 会出现在 URL 里，只校验 id 存在
+    等于「知道编号就能下载别人的论文原文」。
+    """
+    meta = store.paper_meta(user["id"], paper_id)
     if not meta:
         raise HTTPException(status_code=404, detail="paper not found")
     path = store.resolve_pdf_path(meta)
@@ -370,7 +394,8 @@ def download_original_pdf(paper_id: str):
 
 @router.get("/{paper_id}/chunks")
 def get_chunks(paper_id: str, kinds: str | None = None, from_page: int = 1,
-               to_page: int | None = None):
+               to_page: int | None = None,
+               user: dict = Depends(get_current_user)):
     """按页区间取正文块，默认 20 页一片。
 
     全量拉取在 541 页那篇上是 3248 个 paragraph + 295 个 caption：JSON 上兆，
@@ -380,21 +405,26 @@ def get_chunks(paper_id: str, kinds: str | None = None, from_page: int = 1,
     kind_list = tuple(k.strip() for k in kinds.split(",")) if kinds else None
     if to_page is None:
         to_page = from_page + 19
-    page = store.chunks_page(paper_id, from_page, to_page, kind_list)
+    page = store.chunks_page(user["id"], paper_id, from_page, to_page, kind_list)
     if page is None:
         raise HTTPException(status_code=404, detail="论文不存在")
     return page
 
 
 @router.get("/{paper_id}/refs")
-def get_refs(paper_id: str):
-    return {"paper_id": paper_id, "refs": store.refs_of(paper_id)}
+def get_refs(paper_id: str, user: dict = Depends(get_current_user)):
+    # 归属校验必须在返回之前：refs 查询本身带 user_id 只会返回空列表，但
+    # 「200 + 空数组」等于告诉调用方「这个 id 不存在」与「不是你的」不可区分——
+    # 那正是我们要避免的可探测性，所以统一走 404。
+    if not store.paper_meta(user["id"], paper_id, columns="id"):
+        raise HTTPException(status_code=404, detail="论文不存在")
+    return {"paper_id": paper_id, "refs": store.refs_of(user["id"], paper_id)}
 
 
 @router.get("/{paper_id}/refs/quality")
-def refs_quality(paper_id: str):
+def refs_quality(paper_id: str, user: dict = Depends(get_current_user)):
     """参考文献「引用含金量」：正文提及 + 语义线索 + 章节位置。"""
-    res = citation_quality.analyze(paper_id)
+    res = citation_quality.analyze(user["id"], paper_id)
     if res.get("error"):
         raise HTTPException(status_code=404, detail=res["error"])
     return res
@@ -402,10 +432,11 @@ def refs_quality(paper_id: str):
 
 @router.post("/{paper_id}/drill")
 def drill_refs(paper_id: str, limit: int = Form(3), min_score: int = Form(30),
-               quality_filter: bool = Form(True), ref_ids: str = Form("")):
+               quality_filter: bool = Form(True), ref_ids: str = Form(""),
+               user: dict = Depends(get_current_user)):
     """按参考文献列表批量下钻下载：默认只抓含金量 >= 30 的高价值文献。"""
     wanted = [int(x) for x in ref_ids.split(",") if x.strip().isdigit()] or None
-    res = drill.start(paper_id, limit=max(1, min(limit, 10)),
+    res = drill.start(user["id"], paper_id, limit=max(1, min(limit, 10)),
                       min_score=max(0, min(min_score, 100)),
                       quality_filter=quality_filter, ref_ids=wanted)
     if res.get("error"):
@@ -414,42 +445,44 @@ def drill_refs(paper_id: str, limit: int = Form(3), min_score: int = Form(30),
 
 
 @router.get("/drill-jobs/{job_id}")
-def drill_job(job_id: str):
-    job = drill.get(job_id)
+def drill_job(job_id: str, user: dict = Depends(get_current_user)):
+    job = drill.get(user["id"], job_id)
     if not job:
         raise HTTPException(status_code=404, detail="下钻任务不存在或已过期")
     return job
 
 
 @router.delete("/drill-jobs/{job_id}")
-def drill_job_cancel(job_id: str):
-    job = drill.cancel(job_id)
+def drill_job_cancel(job_id: str, user: dict = Depends(get_current_user)):
+    job = drill.cancel(user["id"], job_id)
     if not job:
         raise HTTPException(status_code=404, detail="下钻任务不存在或已过期")
     return {"ok": True, "job": job}
 
 
 @router.post("/drill-title")
-def drill_title(title: str = Form(...)):
+def drill_title(title: str = Form(...), user: dict = Depends(get_current_user)):
     """给定论文名称，自动检索、校验标题相似度并下载入库。"""
     try:
-        return drill.drill_by_title(title)
+        return drill.drill_by_title(user["id"], title)
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.get("/jobs/{job_id}")
-def job_status(job_id: str):
-    job = jobs.get(job_id)
+def job_status(job_id: str, user: dict = Depends(get_current_user)):
+    job = jobs.get_owned(user["id"], job_id)
     if not job:
         raise HTTPException(status_code=404, detail="任务不存在或已过期")
     return jobs.public(job)
 
 
 @router.delete("/jobs/{job_id}")
-def job_cancel(job_id: str, purge: bool = False):
+def job_cancel(job_id: str, purge: bool = False,
+               user: dict = Depends(get_current_user)):
     """取消（purge=false）或清除（purge=true）上传任务。"""
-    job = jobs.delete(job_id, remove_file=True) if purge else jobs.cancel(job_id)
+    job = (jobs.delete(user["id"], job_id, remove_file=True) if purge
+           else jobs.cancel(user["id"], job_id))
     if not job:
         raise HTTPException(status_code=404, detail="任务不存在或已过期")
     return {"ok": True, "job": jobs.public(jobs.get(job_id)) if not purge else None}
@@ -457,18 +490,24 @@ def job_cancel(job_id: str, purge: bool = False):
 
 @router.post("/jobs/{job_id}/commit")
 def job_commit(job_id: str, overwrite_id: str | None = Form(None),
-               force: bool = Form(False)):
+               force: bool = Form(False),
+               user: dict = Depends(get_current_user)):
     """重复确认后的落库：复用磁盘解析缓存，秒级完成，不重复 OCR。"""
-    job = jobs.get(job_id)
+    job = jobs.get_owned(user["id"], job_id)
     if not job:
         raise HTTPException(status_code=404, detail="任务不存在或已过期")
     save_path = Path(job["save_path"])
     if not save_path.is_file():
         raise HTTPException(status_code=410, detail="临时文件已清理，请重新上传")
     parsed = pdf_parser.parse_pdf(save_path, filename=job["filename"])
-    store.save_paper(parsed, str(save_path), job["paper_id"],
+    # overwrite_id 来自表单：即便传的是别人的 id，save_paper 内部所有语句都带
+    # user_id，改不到别人的行；这里再挡一层，明确 404。
+    if overwrite_id and not store.paper_meta(user["id"], overwrite_id, columns="id"):
+        raise HTTPException(status_code=404, detail="要覆盖的论文不存在")
+    store.save_paper(user["id"], parsed, str(save_path), job["paper_id"],
                      overwrite_id=overwrite_id, category=_classify_parsed(parsed))
-    threading.Thread(target=_async_enrich, args=(overwrite_id or job["paper_id"],),
+    threading.Thread(target=_async_enrich,
+                     args=(user["id"], overwrite_id or job["paper_id"]),
                      daemon=True).start()
     jobs.update(job_id, status="done", stage="done", stage_label="已入库",
                 progress=100, finished_at=jobs._now(), error_code=None,
@@ -479,7 +518,8 @@ def job_commit(job_id: str, overwrite_id: str | None = Form(None),
 
 @router.post("/upload")
 def upload(file: UploadFile = File(...), overwrite_id: str | None = Form(None),
-           force: bool = Form(False), sync: bool = Form(False)):
+           force: bool = Form(False), sync: bool = Form(False),
+           user: dict = Depends(get_current_user)):
     """上传受理：校验 → 落盘 → 写 jobs 表 → 202 返回，不再等待解析。
 
     任务由每个 uvicorn worker 的消费线程从 jobs 表领取；即使请求落到另一个
@@ -489,8 +529,9 @@ def upload(file: UploadFile = File(...), overwrite_id: str | None = Form(None),
     name = Path(file.filename or "paper.pdf").name
     if not name.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="仅支持 PDF")
-    out_dir = UPLOAD_DIR
-    out_dir.mkdir(parents=True, exist_ok=True)
+    # 文件落到 data/users/{uid}/uploads（泄漏点 9）：全局 uploads 目录下
+    # 文件名是 {paper_id}_{原名}，只要知道 id 就能猜到路径，磁盘层先分家。
+    out_dir = user_subdir(user["id"], "uploads")
     pid = overwrite_id or uuid.uuid4().hex[:12]
     save_path = out_dir / f"{pid}_{name}"
     written = 0
@@ -511,10 +552,14 @@ def upload(file: UploadFile = File(...), overwrite_id: str | None = Form(None),
         save_path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="文件内容为空，请检查 PDF")
 
-    if sync:
-        return _ingest_sync(save_path, name, pid, overwrite_id, force)
+    if overwrite_id and not store.paper_meta(user["id"], overwrite_id, columns="id"):
+        save_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=404, detail="要覆盖的论文不存在")
 
-    job_id = jobs.create(name, str(save_path), pid,
+    if sync:
+        return _ingest_sync(user["id"], save_path, name, pid, overwrite_id, force)
+
+    job_id = jobs.create(user["id"], name, str(save_path), pid,
                          overwrite_id=overwrite_id, force=force)
     _ensure_worker()
     return JSONResponse(status_code=202, content={
@@ -539,12 +584,12 @@ def _classify_parsed(parsed: dict) -> dict:
                 "reason": "分类异常，退回其他"}
 
 
-def _ingest_sync(save_path: Path, name: str, pid: str,
+def _ingest_sync(user_id: str, save_path: Path, name: str, pid: str,
                  overwrite_id: str | None, force: bool) -> dict:
     parsed = pdf_parser.parse_pdf(save_path, filename=name)
-    dup = dedup.find_duplicates(parsed)
+    dup = dedup.find_duplicates(user_id, parsed)
     if dup and not overwrite_id and not force:
-        version_diff = dedup.version_diff(dup["paper_id"], parsed) \
+        version_diff = dedup.version_diff(user_id, dup["paper_id"], parsed) \
             if dup.get("same_arxiv_family") else None
         return {
             "status": "duplicate", "filename": name, "suggestion": dup["suggestion"],
@@ -554,9 +599,10 @@ def _ingest_sync(save_path: Path, name: str, pid: str,
                 "arxiv_id": parsed.get("arxiv_id"),
             },
         }
-    store.save_paper(parsed, str(save_path), pid, overwrite_id=overwrite_id,
+    store.save_paper(user_id, parsed, str(save_path), pid,
+                     overwrite_id=overwrite_id,
                      category=_classify_parsed(parsed))
-    threading.Thread(target=_async_enrich, args=(pid,), daemon=True).start()
+    threading.Thread(target=_async_enrich, args=(user_id, pid), daemon=True).start()
     return {
         "status": "ok", "paper_id": pid, "title": parsed["title"],
         "arxiv_id": parsed.get("arxiv_id"), "num_pages": parsed.get("num_pages"),
@@ -596,6 +642,8 @@ def _run_job(job_id: str, claimed: dict | None = None) -> None:
     job = claimed or jobs.get(job_id)
     if not job:
         return
+    # 归属从 jobs.user_id 取：后台线程没有 Request，任务落库时就带上了归属
+    user_id = job.get("user_id") or ""
     progress_file = str(Path(tempfile.gettempdir()) / f"rp_parse_{job_id}.json")
     stage_map = {
         "ocr": "parsing:ocr",
@@ -650,9 +698,9 @@ def _run_job(job_id: str, claimed: dict | None = None) -> None:
         _stage(job_id, "parsing:tables", tables_count=tables)
 
         _stage(job_id, "dedup")
-        dup = dedup.find_duplicates(parsed)
+        dup = dedup.find_duplicates(user_id, parsed)
         if dup:
-            version_diff = dedup.version_diff(dup["paper_id"], parsed) \
+            version_diff = dedup.version_diff(user_id, dup["paper_id"], parsed) \
                 if dup.get("same_arxiv_family") else None
             jobs.update(job_id, status="duplicate", stage="dedup",
                         stage_label=jobs.stage_label("duplicate"), progress=100,
@@ -669,11 +717,11 @@ def _run_job(job_id: str, claimed: dict | None = None) -> None:
         category = _classify_parsed(parsed)
 
         # save_paper 在 embed_texts / 写库两个真实动作前回调，上报 embedding、indexing
-        store.save_paper(parsed, job["save_path"], job["paper_id"],
+        store.save_paper(user_id, parsed, job["save_path"], job["paper_id"],
                          on_phase=lambda code: _stage(job_id, code),
                          category=category)
         _stage(job_id, "enriching", heartbeat_at=jobs._now())
-        threading.Thread(target=_async_enrich, args=(job["paper_id"],),
+        threading.Thread(target=_async_enrich, args=(user_id, job["paper_id"]),
                          daemon=True).start()
         jobs.update(
             job_id, status="done", stage="done",
@@ -709,38 +757,49 @@ def _run_job(job_id: str, claimed: dict | None = None) -> None:
             pass
 
 
-def _async_enrich(paper_id: str) -> None:
+def _async_enrich(user_id: str, paper_id: str) -> None:
     """后台线程薄封装，隔离 import 失败不影响 upload 主链路。"""
     try:
         from ..services.store import enrich_paper
-        enrich_paper(paper_id)
+        enrich_paper(user_id, paper_id)
     except Exception:
         pass
 
 
 @router.post("/batch-delete")
-def batch_delete(body: BatchDeleteBody):
-    """单事务批量删除，逐条返回结果；不存在的 id 返回 ok=false 与原因。"""
-    return {"results": store.batch_delete_papers(body.ids)}
+def batch_delete(body: BatchDeleteBody, user: dict = Depends(get_current_user)):
+    """单事务批量删除，逐条返回结果；不存在的 id 返回 ok=false 与原因。
+
+    越权的 id 与不存在的 id 返回同一条错误文案（不区分「不是你的」和「没有」）。
+    """
+    return {"results": store.batch_delete_papers(user["id"], body.ids)}
 
 
 @router.delete("/{paper_id}")
-def delete(paper_id: str, missing: str = "error"):
+def delete(paper_id: str, missing: str = "error",
+           user: dict = Depends(get_current_user)):
     """删除单篇；missing=ignore 时重复删除返回 200（幂等调用方）。"""
-    if not store.paper_meta(paper_id):
+    if not store.paper_meta(user["id"], paper_id):
         if missing == "ignore":
             return {"ok": True, "deleted": 0, "deleted_chunks": 0, "deleted_refs": 0}
         raise HTTPException(status_code=404, detail="论文不存在或已被删除")
     with get_conn() as conn:
-        chunks = conn.execute("SELECT COUNT(*) AS n FROM chunks WHERE paper_id=?",
-                              (paper_id,)).fetchone()["n"]
-        refs = conn.execute("SELECT COUNT(*) AS n FROM refs WHERE paper_id=?",
-                            (paper_id,)).fetchone()["n"]
-    store.delete_paper(paper_id)
+        chunks = conn.execute(
+            "SELECT COUNT(*) AS n FROM chunks WHERE paper_id=? AND user_id=?",
+            (paper_id, user["id"])).fetchone()["n"]
+        refs = conn.execute(
+            "SELECT COUNT(*) AS n FROM refs WHERE paper_id=? AND user_id=?",
+            (paper_id, user["id"])).fetchone()["n"]
+    store.delete_paper(user["id"], paper_id)
     return {"ok": True, "deleted": 1, "deleted_chunks": chunks, "deleted_refs": refs}
 
 
 @router.delete("")
-def delete_all():
-    """清空文库（含 PDF 与封面文件）。bump 放后台，立即返回。"""
-    return {"ok": True, "deleted": store.delete_all_papers(async_cleanup=True)}
+def delete_all(user: dict = Depends(get_current_user)):
+    """清空**当前用户的**文库（含 PDF 与封面文件）。bump 放后台，立即返回。
+
+    阶段 B 前这里是 `DELETE FROM papers` 全表删除——A 点「清空文库」会把 B
+    的论文一起删掉，是破坏性最强的泄漏点（提示词 4.9 第 3 条）。
+    """
+    return {"ok": True,
+            "deleted": store.delete_all_papers(user["id"], async_cleanup=True)}

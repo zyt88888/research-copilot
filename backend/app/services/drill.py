@@ -30,11 +30,11 @@ def _public(job: dict) -> dict:
     }
 
 
-def create_job(paper_id: str, total: int) -> str:
+def create_job(user_id: str, paper_id: str, total: int) -> str:
     job_id = uuid.uuid4().hex[:12]
     with _LOCK:
         _JOBS[job_id] = {
-            "id": job_id, "paper_id": paper_id, "status": "running",
+            "id": job_id, "user_id": user_id, "paper_id": paper_id, "status": "running",
             "stage": "分析引用含金量", "done": 0, "total": total,
             "items": [], "started_at": time.time(), "updated_at": time.time(),
         }
@@ -61,16 +61,28 @@ def append(job_id: str, item: dict) -> None:
         job["updated_at"] = time.time()
 
 
-def get(job_id: str) -> dict | None:
+def _owned(job_id: str, user_id: str) -> dict | None:
+    """任务归属校验：内存里也按 user_id 过滤，非本人当作不存在。
+
+    drill 任务只在进程内字典里（有 TTL），但 job_id 会出现在 URL 与日志里；
+    只按 job_id 取会让 A 看到 B 的「下钻了哪些参考文献、下到哪一步」。
+    """
+    job = _JOBS.get(job_id)
+    if not job or job.get("user_id") != user_id:
+        return None
+    return job
+
+
+def get(user_id: str, job_id: str) -> dict | None:
     with _LOCK:
-        job = _JOBS.get(job_id)
+        job = _owned(job_id, user_id)
         return _public(job) if job else None
 
 
-def cancel(job_id: str) -> dict | None:
+def cancel(user_id: str, job_id: str) -> dict | None:
     """取消下钻任务：运行线程在下一轮循环检查状态后停止。"""
     with _LOCK:
-        job = _JOBS.get(job_id)
+        job = _owned(job_id, user_id)
         if not job:
             return None
         if job["status"] != "done":
@@ -125,7 +137,7 @@ def resolve_arxiv_id(title: str, arxiv_id: str | None = None,
     return None, "公开学术源未检索到匹配文献"
 
 
-def _run(job_id: str, selected: list[dict]) -> None:
+def _run(user_id: str, job_id: str, selected: list[dict]) -> None:
     ok = exists = failed = 0
     for ref in selected:
         with _LOCK:
@@ -146,7 +158,7 @@ def _run(job_id: str, selected: list[dict]) -> None:
             if not aid:
                 item["status"] = "not_found"
             else:
-                res = ingest.fetch_and_ingest(aid)
+                res = ingest.fetch_and_ingest(user_id, aid)
                 status = res.get("status")
                 item["status"] = status if status in ("ok", "exists", "duplicate") else "error"
                 item["paper_id"] = res.get("paper_id")
@@ -170,10 +182,10 @@ def _run(job_id: str, selected: list[dict]) -> None:
     update(job_id, status="done", stage=f"完成：新入库 {ok} 篇，已存在 {exists} 篇，失败 {failed} 条")
 
 
-def start(paper_id: str, limit: int = 3, min_score: int = 30,
+def start(user_id: str, paper_id: str, limit: int = 3, min_score: int = 30,
           quality_filter: bool = True, ref_ids: list[int] | None = None) -> dict:
     """启动批量下钻任务，立即返回 job_id。"""
-    analysis = citation_quality.analyze(paper_id)
+    analysis = citation_quality.analyze(user_id, paper_id)
     if analysis.get("error"):
         return {"error": analysis["error"]}
     selected = citation_quality.select_for_drill(
@@ -187,15 +199,16 @@ def start(paper_id: str, limit: int = 3, min_score: int = 30,
             "message": "没有符合条件的高价值参考文献（可降低分数阈值或关闭含金量筛选）",
             "analysis": analysis["summary"],
         }
-    job_id = create_job(paper_id, len(selected))
-    threading.Thread(target=_run, args=(job_id, selected), daemon=True).start()
+    job_id = create_job(user_id, paper_id, len(selected))
+    threading.Thread(target=_run, args=(user_id, job_id, selected),
+                     daemon=True).start()
     return {"job_id": job_id, "total": len(selected),
             "selected": [{k: r.get(k) for k in ("ref_id", "title", "score", "label")}
                          for r in selected],
             "analysis": analysis["summary"]}
 
 
-def drill_by_title(title: str) -> dict:
+def drill_by_title(user_id: str, title: str) -> dict:
     """按论文名称直接下钻：检索 → 标题相似度校验 → 入库。"""
     title = norm_ws(title)
     if not title:
@@ -211,7 +224,7 @@ def drill_by_title(title: str) -> dict:
                 "candidates": [{"title": c.get("title"), "arxiv_id": c.get("arxiv_id")}
                                for c in cands[:5]],
                 "message": "arXiv 未找到标题足够接近的论文（阈值 0.55），可改用关键词检索后手动入库"}
-    res = ingest.fetch_and_ingest(best["arxiv_id"])
+    res = ingest.fetch_and_ingest(user_id, best["arxiv_id"])
     return {"query": title, "matched_title": best.get("title"),
             "similarity": round(keyword_overlap(title, best.get("title") or ""), 3),
             **res}

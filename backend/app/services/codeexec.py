@@ -10,7 +10,10 @@
 6. Linux 下通过 rlimit 限制 CPU 秒数与地址空间（Windows 依赖超时兜底）；
 7. stdout / stderr 截断，避免撑爆上下文。
 
-图片产物落在 ARTIFACT_DIR，通过 `/api/code/artifact/{name}` 访问。
+图片产物落在按用户分家的 `data/users/{uid}/artifacts/`，通过
+`/api/code/artifact/{name}` 访问。阶段 B 前这里是全局 `data/code_artifacts`，
+产物名带随机 token 猜不到，但「猜不到」不是隔离——知道名字就能读别人的图，
+和 4.9 第 8 条图片接口是同一类问题，因此一并按用户分目录。
 """
 from __future__ import annotations
 
@@ -25,9 +28,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from ..settings import DATA_DIR
-
-ARTIFACT_DIR = Path(DATA_DIR) / "code_artifacts"
+from ..settings import user_subdir
 TIMEOUT = 20
 MAX_OUT = 4000
 # 资源上限（仅 POSIX 生效）：CPU 秒数、地址空间。
@@ -101,7 +102,12 @@ matplotlib.rcParams["axes.unicode_minus"] = False
 """
 
 
-def run_code(code: str, timeout: int = TIMEOUT,
+def artifact_dir(user_id: str) -> Path:
+    """当前用户的产物目录（`data/users/{uid}/artifacts`）。"""
+    return user_subdir(user_id, "artifacts")
+
+
+def run_code(user_id: str, code: str, timeout: int = TIMEOUT,
              datasets: dict | None = None) -> dict:
     """执行代码。datasets 会以 JSON 文件写入工作目录，
     便于 model 用 pandas.read_json('papers.json') 读取库内数据。"""
@@ -115,7 +121,7 @@ def run_code(code: str, timeout: int = TIMEOUT,
     if err:
         return {"ok": False, "error": f"出于安全考虑，{err}"}
 
-    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+    out_dir = artifact_dir(user_id)
     token = uuid.uuid4().hex[:10]
     workdir = Path(tempfile.mkdtemp(prefix="rcpy_"))
     script = workdir / "main.py"
@@ -177,7 +183,7 @@ def run_code(code: str, timeout: int = TIMEOUT,
     for img in sorted(workdir.glob("*.png")) + sorted(workdir.glob("*.svg")):
         name = f"{token}_{img.name}"
         try:
-            shutil.copy2(img, ARTIFACT_DIR / name)
+            shutil.copy2(img, out_dir / name)
         except OSError:
             continue
         images.append({"name": img.name, "url": f"/api/code/artifact/{name}"})
@@ -196,9 +202,9 @@ def run_code(code: str, timeout: int = TIMEOUT,
     }
 
 
-def artifact_path(name: str) -> Path | None:
-    """校验并返回产物路径，防止路径穿越。"""
+def artifact_path(user_id: str, name: str) -> Path | None:
+    """校验并返回**该用户**的产物路径，防止路径穿越与跨用户读取。"""
     if not re.fullmatch(r"[0-9a-f]{10}_[\w.\-]{1,80}", name or ""):
         return None
-    p = ARTIFACT_DIR / name
+    p = artifact_dir(user_id) / name
     return p if p.is_file() else None

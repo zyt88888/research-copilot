@@ -11,6 +11,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from .api.auth import router as auth_router
 from .api.cache import router as cache_router
 from .api.chat import router as chat_router
 from .api.code import router as code_router
@@ -23,7 +24,7 @@ from .api.thumbnails import router as thumbnails_router
 from .api.tracking import router as tracking_router
 from .db import init_db
 from .settings import CORS_ORIGINS
-from .services import llm, embeddings, jobs, nmt, tracking
+from .services import embeddings, jobs, llm, nmt, purge, tracking, verify
 
 app = FastAPI(title="科研小助手 Agent", version="0.1.0")
 # 压缩：列表响应 100KB+、检索响应带原文引用，不压缩时这些 JSON 占满了
@@ -45,6 +46,10 @@ def _start():
     threading.Thread(target=nmt.warmup, daemon=True).start()
     # arXiv 动态追踪：按 TRACKING_INTERVAL_HOURS 周期刷新（多 worker 用 SQLite 租约去重）
     tracking.start_scheduler()
+    # 游客兜底清理：启动扫一次 + 每 10 分钟一次（用户直接关浏览器不发登出请求）
+    purge.start_scheduler()
+    # 验证码表清理（3 天前的行没用了，留着只会让按账号查最近一条变慢）
+    verify.purge_old()
 
 
 @app.get("/api/health")
@@ -57,6 +62,7 @@ def health():
     }
 
 
+app.include_router(auth_router)
 app.include_router(papers_router)
 app.include_router(jobs_router)
 app.include_router(health_router)

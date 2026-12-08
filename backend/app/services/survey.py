@@ -59,12 +59,14 @@ def _keywords(entries: list[dict], top: int = 8) -> list[dict]:
     return [{"term": w, "count": c} for w, c in cnt.most_common(top) if c >= 2]
 
 
-def _collect(topic: str | None, paper_ids: list[str] | None, max_papers: int):
-    library = [p for p in list_papers() if not paper_ids or p["id"] in paper_ids]
+def _collect(user_id: str, topic: str | None, paper_ids: list[str] | None,
+             max_papers: int):
+    library = [p for p in list_papers(user_id)
+               if not paper_ids or p["id"] in paper_ids]
     if not library:
         return [], {}, [], {}
-    g = graph.build_graph(paper_ids)
-    fut = graph.future_work(paper_ids, max_items=8)
+    g = graph.build_graph(user_id, paper_ids)
+    fut = graph.future_work(user_id, paper_ids, max_items=8)
     by_id = {p["id"]: p for p in library}
     ranked = [n for n in g.get("nodes", []) if n["id"] in by_id]
     if not ranked:
@@ -74,12 +76,13 @@ def _collect(topic: str | None, paper_ids: list[str] | None, max_papers: int):
         # 有主题时按「与主题的词汇重合度 + PageRank」排序，避免综述跑题
         ranked.sort(key=lambda n: (
             -keyword_overlap(topic, (by_id[n["id"]].get("title") or "") + " " +
-                             ((paper_meta(n["id"]) or {}).get("abstract") or "")),
+                             ((paper_meta(user_id, n["id"]) or {}
+                               ).get("abstract") or "")),
             -n.get("pagerank", 0)))
     entries = []
     for i, node in enumerate(ranked[:max_papers]):
         p = by_id[node["id"]]
-        meta = paper_meta(p["id"]) or {}
+        meta = paper_meta(user_id, p["id"]) or {}
         entries.append({
             "ref": f"P{i + 1}", "paper_id": p["id"],
             "title": p.get("title"), "year": p.get("year"),
@@ -168,9 +171,11 @@ def _cut_refs_section(markdown: str) -> str:
     return markdown[:m.start()] if m else markdown
 
 
-def generate(topic: str | None = None, paper_ids: list[str] | None = None,
+def generate(user_id: str, topic: str | None = None,
+             paper_ids: list[str] | None = None,
              max_papers: int = 12) -> dict:
-    entries, stats, future_items, fut = _collect(topic, paper_ids, max_papers)
+    entries, stats, future_items, fut = _collect(user_id, topic, paper_ids,
+                                               max_papers)
     if not entries:
         return {"markdown": "# 领域综述\n\n库中暂无论文，无法生成综述。请先上传 PDF 文献。",
                 "mode": "empty", "citations": [], "stats": stats,
