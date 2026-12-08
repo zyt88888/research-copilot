@@ -480,6 +480,23 @@ def init_db() -> None:
         return
 
     pool = _get_pool()
+    # 多 worker 同时启动时，每个进程都会跑一遍 init_db。DDL 会取
+    # AccessExclusiveLock，两个进程对同一张表「先 DROP 再 CREATE」会互相
+    # 等对方的锁，PostgreSQL 直接判死锁——压测里 2 个 worker 因此死掉 1 个，
+    # 所有数字都是在单 worker 下测的。用会话级 advisory lock 串行化整个
+    # 初始化过程：后启动的 worker 等前一个提交完再检查，不再抢锁。
+    with pool.connection() as lock_conn:
+        lock_conn.execute("SELECT pg_advisory_lock(%s)", (_INIT_LOCK_KEY,))
+        try:
+            _init_pg_schema(pool)
+        finally:
+            lock_conn.execute("SELECT pg_advisory_unlock(%s)", (_INIT_LOCK_KEY,))
+
+
+_INIT_LOCK_KEY = 918273645
+
+
+def _init_pg_schema(pool) -> None:
     with pool.connection() as raw:
         raw.execute("CREATE EXTENSION IF NOT EXISTS vector")
         raw.commit()
@@ -498,16 +515,22 @@ def init_db() -> None:
             "SELECT COUNT(*) AS n FROM (SELECT content_hash FROM papers "
             "WHERE content_hash IS NOT NULL AND content_hash <> '' "
             "GROUP BY content_hash HAVING COUNT(*) > 1) d").fetchone()["n"]
-        conn.raw.execute("DROP INDEX IF EXISTS uq_papers_content_hash")
-        conn.raw.execute("DROP INDEX IF EXISTS idx_papers_content_hash")
-        if dup:
-            conn.raw.execute(
-                "CREATE INDEX idx_papers_content_hash ON papers(content_hash) "
-                "WHERE content_hash IS NOT NULL AND content_hash <> ''")
-        else:
-            conn.raw.execute(
-                "CREATE UNIQUE INDEX uq_papers_content_hash ON papers(content_hash) "
-                "WHERE content_hash IS NOT NULL AND content_hash <> ''")
+        want = ("uq_papers_content_hash" if not dup else "idx_papers_content_hash")
+        drop = ("idx_papers_content_hash" if not dup else "uq_papers_content_hash")
+        existing = {r["indexname"] for r in conn.raw.execute(
+            "SELECT indexname FROM pg_indexes WHERE tablename='papers'").fetchall()}
+        # 已经是目标索引就什么都不做：DROP + CREATE 每次启动都取排他锁，
+        # 既阻塞并发查询，也让两个 worker 有互相死锁的机会。
+        if want not in existing:
+            conn.raw.execute(f"DROP INDEX IF EXISTS {drop}")
+            if dup:
+                conn.raw.execute(
+                    "CREATE INDEX idx_papers_content_hash ON papers(content_hash) "
+                    "WHERE content_hash IS NOT NULL AND content_hash <> ''")
+            else:
+                conn.raw.execute(
+                    "CREATE UNIQUE INDEX uq_papers_content_hash ON papers(content_hash) "
+                    "WHERE content_hash IS NOT NULL AND content_hash <> ''")
 
 
 def query(sql: str, params: Iterable[Any] = ()) -> list[Any]:

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -25,6 +26,10 @@ from .settings import CORS_ORIGINS
 from .services import llm, embeddings, jobs, nmt, tracking
 
 app = FastAPI(title="科研小助手 Agent", version="0.1.0")
+# 压缩：列表响应 100KB+、检索响应带原文引用，不压缩时这些 JSON 占满了
+# 带宽与序列化时间（阶段 4 压测：245KB → gzip 后约 20KB）。
+# SSE 走 StreamingResponse，GZipMiddleware 不会缓冲它，进度推送不受影响。
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS,
                    allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 

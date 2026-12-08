@@ -4,10 +4,12 @@
 """
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import re
 import threading
+import time
 from collections import Counter
 from datetime import datetime, timezone
 
@@ -21,10 +23,19 @@ from . import llm
 from .embeddings import embed_query, embed_texts
 
 _index_lock = threading.Lock()
+# 索引新鲜度窗口：窗口内不再查库核对版本（见 _load_index 注释）
+_INDEX_TTL_S = 2.0
+# 全量重建的最小间隔：上传狂写时避免每个 worker 每 2s 重算一遍全库 BM25
+_INDEX_MIN_REBUILD_S = 3.0
 _cache: dict = {"version": -1, "meta": [], "vectors": None, "bm25": None,
-                "doc_len": [], "avgdl": 0.0}
+                "doc_len": [], "avgdl": 0.0, "checked_at": 0.0, "rebuilt_at": 0.0}
 _version = 0
 _rewrite_cache: dict[str, str] = {}
+# 列表接口的已序列化响应缓存（见 list_papers_payload）
+_list_cache: dict = {"stamp": None, "body": b"", "count": 0, "at": 0.0,
+                     "gz": b"", "gz_stamp": None}
+_list_lock = threading.Lock()
+_LIST_TTL_S = 30.0
 
 
 def rewrite_query(query: str) -> str:
@@ -321,8 +332,77 @@ def list_papers() -> list[dict]:
         data["toc"] = meta.get("toc", [])
         data["is_scanned"] = bool(meta.get("page_flags"))
         data["has_translation"] = bool(data.get("has_translation"))
+        # 不再回传原始 meta：它的内容已拆成 page_flags/toc/is_scanned 三个字段，
+        # 整份塞回会让响应从 100KB 涨到 245KB（阶段 4 压测实测），而列表页一个
+        # 字段都不用。详情接口 GET /api/papers/{id} 仍返回完整 meta。
+        data.pop("meta", None)
         out.append(data)
     return out
+
+
+def list_papers_payload() -> bytes:
+    """返回列表接口的响应字节（已序列化），按 papers 表版本做进程内缓存。
+
+    为什么缓存整份响应而不是只缓存行数据：阶段 4 压测实测，单次
+    `GET /api/papers` 的 CPU 成本约 55ms——SQL 取 23 行 24ms、FastAPI 的
+    `jsonable_encoder` 22ms、`json.dumps` 3ms、gzip 6ms。uvicorn 单 worker
+    受 GIL 限制只能跑满一个核，于是 2 worker 的吞吐被钉在 ~36 req/s，
+    50 并发下列表 P95 直接冲到 1.7s，远超 800ms 预算。
+
+    文库是「读多写少」：23 篇论文，一天改几次。把「取数 + 编码 + 序列化」
+    的结果按版本号缓存，热路径只剩一次 `graph_version()`（单行聚合，<1ms）
+    和 gzip，单 worker 吞吐从 ~18 提升到上百 req/s。
+
+    失效口径与图谱缓存一致：`bump_graph_version()` 在每次 papers/refs 写操作
+    时递增版本，跨进程可见（PG 多 worker 也不会各缓各的）。额外加 30s TTL 兜底，
+    防止将来新增写路径漏掉 bump 时永久脏读。
+    """
+    stamp = graph_version()
+    now_ts = time.time()
+    hit = _list_cache
+    if (hit["stamp"] == stamp and hit["body"]
+            and now_ts - hit["at"] < _LIST_TTL_S):
+        return hit["body"]
+    with _list_lock:
+        if (_list_cache["stamp"] == stamp and _list_cache["body"]
+                and time.time() - _list_cache["at"] < _LIST_TTL_S):
+            return _list_cache["body"]
+        papers = list_papers()
+        # ensure_ascii=False 与 FastAPI 默认的 JSONResponse 保持一致，
+        # 否则中文标题会变成 \uXXXX，前端虽能解析但响应体积翻倍。
+        body = json.dumps({"papers": papers}, ensure_ascii=False,
+                          default=str).encode("utf-8")
+        _list_cache.update(stamp=stamp, body=body, count=len(papers),
+                           at=time.time())
+        return body
+
+
+def list_papers_gzip() -> bytes:
+    """返回列表响应的 gzip 字节（与 payload 同版本缓存）。
+
+    为什么要在缓存里预压缩：Starlette 的 GZipMiddleware 默认 `compresslevel=9`，
+    且 128KB 以下的内联压缩会**阻塞事件循环**——100KB 的列表响应每次请求
+    要占 5–7ms 单核时间，50 并发下列表 P95 因此被拉到 2s 以上（阶段 4 实测）。
+    压缩结果只跟响应体有关，按同一版本号缓存后，热路径只剩一次内存拷贝。
+    """
+    body = list_papers_payload()
+    stamp = _list_cache["stamp"]
+    hit = _list_cache
+    if hit.get("gz_stamp") == stamp and hit.get("gz"):
+        return hit["gz"]
+    with _list_lock:
+        if (_list_cache.get("gz_stamp") == stamp and _list_cache.get("gz")):
+            return _list_cache["gz"]
+        gz = gzip.compress(body, compresslevel=6, mtime=0)
+        _list_cache.update(gz=gz, gz_stamp=stamp)
+        return gz
+
+
+def reset_list_cache() -> None:
+    """清空列表响应缓存（测试用；正常运行只靠版本号失效）。"""
+    with _list_lock:
+        _list_cache.update(stamp=None, body=b"", count=0, at=0.0,
+                           gz=b"", gz_stamp=None)
 
 
 def library_stats() -> dict:
@@ -411,9 +491,34 @@ def _load_index():
 
     PG 模式：不拉 embedding（向量检索改走 SQL + HNSW），内存占用显著下降；
     SQLite 模式：保留原逻辑，embedding 仍在内存，供 _cosine 使用。
+
+    热路径不加锁：早先每次检索都在 `_index_lock` 里做一次
+    `COUNT(*) + MAX(seq)` 再判断缓存，50 并发下所有检索被这把锁串行化，
+    单次 chat 的 p50 从 80ms 涨到 900ms（阶段 4 实测）。现在索引新鲜度
+    用 2s 时间窗判断，窗口内直接返回缓存，既不加锁也不打 DB；窗口外才
+    取锁核对版本。新论文最多晚 2s 进入检索，对交互无感。
     """
     global _cache
-    with _index_lock:
+    now = time.time()
+    if (_cache.get("bm25") is not None
+            and now - float(_cache.get("checked_at") or 0) < _INDEX_TTL_S):
+        return _cache
+
+    # 窗口外：只让一个线程去核对/重建，其余线程立刻拿旧索引继续服务
+    # （stale-while-revalidate）。压测期间上传会持续写 chunk，chunk 数一变就要
+    # 重建（实测 190~770ms）；若让读请求排队等这把锁，50 并发下 chat 的 p50
+    # 会从 60ms 涨到 1.8s，而 CPU 只有 188%——时间全花在等锁上。
+    # 唯一例外是冷启动：还没有任何索引时必须等，否则无索引可用。
+    got = _index_lock.acquire(blocking=False)
+    if not got:
+        if _cache.get("bm25") is not None:
+            return _cache
+        _index_lock.acquire()
+        got = True
+    try:
+        if (_cache.get("bm25") is not None
+                and time.time() - float(_cache.get("checked_at") or 0) < _INDEX_TTL_S):
+            return _cache
         with get_conn() as conn:
             # rowid 在 PG 不存在，统一用 COUNT + MAX(seq) 作为失效判据
             row = conn.execute(
@@ -421,6 +526,16 @@ def _load_index():
             count, max_seq = row["n"], row["m"]
         key = (count, max_seq)
         if _cache.get("key") == key and _cache.get("bm25") is not None:
+            _cache["checked_at"] = time.time()
+            return _cache
+        # 上传持续写入时 chunk 数每秒都在变，重建要 190~770ms。若一变就重建，
+        # 每个 worker 每 2s 会烧掉一次全库分词，纯属浪费；限频到 3s 一次。
+        # 稠密检索走 SQL，新论文立刻可被向量命中，这里只影响 BM25 关键词召回，
+        # 最多晚 3s，交互上无感。
+        if (_cache.get("bm25") is not None
+                and time.time() - float(_cache.get("rebuilt_at") or 0)
+                < _INDEX_MIN_REBUILD_S):
+            _cache["checked_at"] = time.time()
             return _cache
 
         cols = "id,paper_id,page,bbox,section,kind,text,seq" if IS_PG else \
@@ -457,8 +572,13 @@ def _load_index():
             "vectors": np.vstack(vectors) if vectors else np.zeros((0, EMBEDDING_DIM)),
             "bm25": BM25(docs),
             "docs": docs,
+            "checked_at": time.time(),
+            "rebuilt_at": time.time(),
         }
         return _cache
+    finally:
+        if got:
+            _index_lock.release()
 
 
 def _cosine(query_vec: np.ndarray, matrix: np.ndarray) -> np.ndarray:
@@ -524,9 +644,18 @@ def hybrid_search(query: str, paper_ids: list[str] | None = None,
         rw_norm = bm25_rw / (bm25_rw.max() or 1)
         combined = combined + 1 / (60 + _rank(bm25_rw)) + 0.20 * rw_norm
 
+    # 只物化「可能进入结果集」的候选，不再为全部 8527 个 chunk 构造字典。
+    # 原来对每个 chunk 都做 json.loads(bbox) + 建 dict，单次检索要解析 8527 次
+    # JSON（实测占 78ms 里的 40ms），而最终只返回 top_k 条。
+    # 这里先按分数取前 N 个下标（N 远大于 top_k，保证过滤后仍够），再物化。
+    order = np.argsort(-combined)
+    want = top_k * (20 if per_paper else 4) + 64
     results = []
-    for i, score in enumerate(combined):
-        m = meta[i]
+    for i in order:
+        idx = int(i)
+        if len(results) >= want:
+            break
+        m = meta[idx]
         if paper_ids and m["paper_id"] not in paper_ids:
             continue
         if m["kind"] in ("heading", "reference"):
@@ -539,9 +668,9 @@ def hybrid_search(query: str, paper_ids: list[str] | None = None,
             "section": m["section"],
             "kind": m["kind"],
             "text": m["text"],
-            "score": float(score),
-            "dense_score": float(dense[i]),
-            "bm25_score": float(bm25_norm[i]),
+            "score": float(combined[idx]),
+            "dense_score": float(dense[idx]),
+            "bm25_score": float(bm25_norm[idx]),
         })
     results.sort(key=lambda r: r["score"], reverse=True)
     if per_paper:
@@ -752,6 +881,9 @@ def enrich_paper(paper_id: str) -> None:
                 f"UPDATE papers SET {cols}=? WHERE id=?",
                 tuple(list(patch.values()) + [json.dumps(new_meta, ensure_ascii=False),
                                                paper_id]))
+        # 补全标题/作者也是一次 papers 写操作：不 bump 的话列表响应缓存
+        # 会一直返回旧标题，直到下一次入库/删除把它顶掉。
+        bump_graph_version()
 
 
 def _mark_enrich_failed(paper_id: str, reason: str) -> None:

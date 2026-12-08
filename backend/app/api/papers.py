@@ -14,9 +14,10 @@ import traceback
 import uuid
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
-from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
@@ -47,6 +48,37 @@ def _parse_executor() -> ProcessPoolExecutor:
             if _EXECUTOR is None:
                 _EXECUTOR = ProcessPoolExecutor(max_workers=1)
     return _EXECUTOR
+
+
+def _reset_executor(broken: ProcessPoolExecutor | None = None) -> None:
+    """丢弃坏掉的进程池并允许下次重建。
+
+    `BrokenProcessPool` 是不可恢复状态：一旦子进程被系统回收（阶段 4 压测里
+    是 OpenBLAS 线程池申请内存失败），池子里的所有后续 submit 都会直接抛异常。
+    不重建的话，之后每一次上传都失败——压测中 472 个任务就是这样全挂的。
+    """
+    global _EXECUTOR
+    with _EXEC_LOCK:
+        if broken is None or _EXECUTOR is broken:
+            try:
+                (_EXECUTOR or broken) and (_EXECUTOR or broken).shutdown(
+                    wait=False, cancel_futures=True)
+            except Exception:
+                pass
+            _EXECUTOR = None
+
+
+def _submit_parse(job: dict, progress_file: str):
+    """提交解析任务；池子已坏则重建后重试一次。"""
+    for attempt in (1, 2):
+        executor = _parse_executor()
+        try:
+            return executor.submit(parse_worker.parse_to_progress_file,
+                                   job["save_path"], job["filename"], progress_file)
+        except BrokenProcessPool:
+            _reset_executor(executor)
+            if attempt == 2:
+                raise
 
 
 def _ensure_worker() -> None:
@@ -86,8 +118,25 @@ def _check_cancel(job_id: str) -> None:
 
 
 @router.get("")
-def list_():
-    return {"papers": store.list_papers()}
+def list_(request: Request):
+    """文库列表：直接返回已序列化的 JSON 字节。
+
+    返回 `Response` 而不是 dict，是为了绕开 FastAPI 的 `jsonable_encoder`——
+    它对 23 篇论文的嵌套结构要花 22ms，而这份响应体已经在
+    `store.list_papers_payload()` 里按版本缓存好了（见该函数注释）。
+    Content-Type 与字段结构不变，前端无感。
+
+    支持 gzip 时直接返回预压缩字节（缓存命中即内存拷贝），不再让
+    GZipMiddleware 对每个请求做一次 level-9 压缩——那是 50 并发下
+    列表 P95 超预算的主因。
+    """
+    if "gzip" in (request.headers.get("accept-encoding") or "").lower():
+        return Response(content=store.list_papers_gzip(),
+                        media_type="application/json",
+                        headers={"Content-Encoding": "gzip",
+                                 "Vary": "Accept-Encoding"})
+    return Response(content=store.list_papers_payload(),
+                    media_type="application/json")
 
 
 @router.get("/stats")
@@ -497,10 +546,9 @@ def _run_job(job_id: str, claimed: dict | None = None) -> None:
         jobs.update(job_id, file_sha256=_hash_pdf(job["save_path"]))
 
         _stage(job_id, "parsing:layout", heartbeat_at=jobs._now())
-        future = _parse_executor().submit(
-            parse_worker.parse_to_progress_file,
-            job["save_path"], job["filename"], progress_file)
+        future = _submit_parse(job, progress_file)
 
+        retried = 0
         while True:
             _check_cancel(job_id)
             jobs.heartbeat(job_id)
@@ -522,6 +570,13 @@ def _run_job(job_id: str, claimed: dict | None = None) -> None:
                                 progress=min(78, 10 + round(60 * done / total)))
                 except Exception:
                     pass
+            except BrokenProcessPool:
+                # 子进程在跑的过程中被回收：重建池子重试一次，仍失败才算任务失败
+                retried += 1
+                _reset_executor()
+                if retried > 1:
+                    raise
+                future = _submit_parse(job, progress_file)
         _check_cancel(job_id)
         # 真实动作：统计解析结果里的表格/公式块，作为独立阶段上报
         tables = sum(1 for c in (parsed.get("chunks") or [])

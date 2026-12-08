@@ -54,8 +54,12 @@ OCR_LANG = os.getenv("OCR_LANG", "ch")
 # 已识别的页仍可正常检索。
 OCR_MAX_PAGES = int(os.getenv("OCR_MAX_PAGES", "40"))
 
+# 3000 是 `npm run dev` / 生产 web 容器的端口；3100 是 Playwright 兼容测试
+# 专用的开发端口（web/playwright.config.ts）。浏览器直连 8000，必须放行。
 CORS_ORIGINS = [o.strip() for o in os.getenv(
-    "CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+    "CORS_ORIGINS",
+    "http://localhost:3000,http://127.0.0.1:3000,"
+    "http://localhost:3100,http://127.0.0.1:3100",
 ).split(",") if o.strip()]
 
 OFFLINE_MODE = not bool(LLM_API_KEY)
