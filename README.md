@@ -427,9 +427,9 @@ npm run build                                        # 11 个页面构建通过
 
 ```bash
 cd backend
-python -m pytest -q                                   # SQLite：139 passed
+python -m pytest -q                                   # SQLite：140 passed
 DATABASE_URL=postgresql://research:research@localhost:5432/research \
-  python -m pytest -q                               # PG：139 passed
+  python -m pytest -q                               # PG：140 passed
 python tests/load/run_load.py --mode new --users 50 --duration 300 --port 8010
 python tests/load/run_load.py --report                # 出 data/reports/report_*.md
 python tests/load/retrieval_equiv.py                  # 检索质量等价性
