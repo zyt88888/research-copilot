@@ -629,3 +629,198 @@ img { border-radius: var(--r-sm); }
 @supports (height: 100dvh) {
   .danger-dialog { max-height: 90dvh; }
 }
+
+/* ==========================================================================
+   阶段 A · 文库折叠列表
+   一行 44–52px，只放「序号 · 标题 · 分类 · 页数 · 状态」；封面/摘要/按钮
+   全部收进展开区，展开时才请求。窄屏（≤640px）退化成两行标题 + 竖排按钮。
+   ========================================================================== */
+.cat-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 14px;
+  padding-bottom: 2px;
+}
+.cat-tab {
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1;
+  padding: 7px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.cat-tab:hover { background: var(--line-soft); color: var(--ink); }
+.cat-tab.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+  font-weight: 600;
+}
+.cat-tab:focus-visible { outline: none; box-shadow: var(--shadow-glow); }
+
+.cat-badge {
+  display: inline-block;
+  font-size: 12px;
+  line-height: 1;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--line-soft);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.cat-nlp { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
+.cat-cv { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+.cat-ai_ml { background: #f5f3ff; border-color: #ddd6fe; color: #5b21b6; }
+.cat-systems { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+.cat-data { background: #ecfeff; border-color: #a5f3fc; color: #155e75; }
+.cat-hci { background: #fdf2f8; border-color: #fbcfe8; color: #9d174d; }
+.cat-other { background: var(--line-soft); border-color: var(--line); color: var(--ink-2); }
+
+.paper-list {
+  border: 1px solid var(--line);
+  border-radius: var(--r-md, 12px);
+  background: var(--card);
+  overflow: hidden;
+}
+.paper-row + .paper-row { border-top: 1px solid var(--line-soft); }
+.paper-row[data-open="true"] { background: #fcfdff; }
+
+.paper-row-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 12px;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: var(--ink);
+}
+.paper-row-head:hover { background: var(--line-soft); }
+.paper-row-head:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--brand-light); }
+.row-idx {
+  flex: 0 0 22px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  text-align: right;
+}
+.row-caret {
+  flex: 0 0 12px;
+  color: var(--ink-3);
+  font-size: 11px;
+  transition: transform .15s;
+}
+.row-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 14.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-pages, .row-status {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.row-status[data-s="failed"] { color: var(--err); }
+.row-status[data-s="duplicate"] { color: var(--warn); }
+
+.paper-row-body {
+  padding: 4px 14px 16px 46px;
+  border-top: 1px dashed var(--line-soft);
+}
+/* 展开区里的卡片不再走网格，改成横向排版，避免「卡片里再套卡片」的割裂感 */
+.paper-row-body .paper {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 16px;
+  box-shadow: none;
+  border: 0;
+  padding: 12px 0 6px;
+  background: transparent;
+  overflow: visible;
+}
+/* 展开区的封面必须收成小缩略图：.paper .cover 原本是 width:100% + aspect-ratio 3/4，
+   在整行宽度下会变成一张 500px 高的巨图，把摘要和按钮挤出视口 */
+.paper-row-body .paper .cover {
+  flex: 0 0 108px;
+  width: 108px;
+  height: 144px;
+  aspect-ratio: auto;
+  border-radius: var(--r-sm, 8px);
+  border: 1px solid var(--line);
+}
+.paper-row-body .paper .cover img { object-fit: cover; }
+.paper-row-body .paper .body { flex: 1 1 auto; min-width: 0; }
+.row-extra { margin-top: 6px; border-top: 1px solid var(--line-soft); padding-top: 10px; }
+.row-cat-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.row-cat-label { color: var(--ink-3); }
+.row-cat-select {
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm, 8px);
+  background: var(--card);
+  color: var(--ink);
+}
+.row-cat-src { color: var(--ink-3); font-size: 12px; }
+.row-abstract {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-2);
+}
+.row-count {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .cat-bar { gap: 5px; }
+  .cat-tab { padding: 6px 10px; font-size: 12px; }
+  /* 窄屏：标题允许两行，页数/状态换到第二行，避免和长标题挤成一条 */
+  .paper-row-head {
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding: 10px 10px;
+  }
+  .row-title {
+    flex: 1 1 calc(100% - 60px);
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .row-pages, .row-status { font-size: 11.5px; }
+  .paper-row-body { padding: 4px 10px 14px 10px; }
+  .paper-row-body .paper { flex-direction: column; }
+  .paper-row-body .paper .cover { flex: 0 0 auto; width: 96px; height: 128px; }
+  /* 展开区的三个按钮竖排，避免 375px 下顶出屏幕 */
+  .paper-row-body .paper .row { flex-wrap: wrap; }
+  .paper-row-body .paper .row > * { flex: 1 1 100%; }
+}

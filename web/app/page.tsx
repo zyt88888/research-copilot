@@ -3,16 +3,24 @@ import { apiBase } from "../lib/apiBase";
 import { apiFetch, apiJson, errorMessage, errorAdvice, subscribeJobEvents } from "../lib/http";
 import { caps } from "../lib/compat";
 import ConfirmDanger from "../components/ConfirmDanger";
+import CategoryBadge, { CATEGORY_LABELS } from "../components/CategoryBadge";
 import { useEffect, useState, useRef } from "react";
 import { Empty, ErrorState, Skeleton } from "../components/State";
 
+/** 列表行（阶段 A 瘦身后的 9 个字段）。 */
 type Paper = {
-  id: string; title: string; authors: string[]; year: number | null;
-  venue?: string; num_pages: number; created_at: string;
-  arxiv_id?: string | null;
-  status: string; page_flags?: Record<number, string>;
-  has_translation?: boolean;
+  id: string; title: string; year: number | null; num_pages: number;
+  created_at: string; status: string;
+  category?: string; category_source?: string; category_confidence?: number;
+  is_scanned?: boolean; has_translation?: boolean;
+  // 以下字段只有展开行时由 /api/papers/{id}/summary 补齐
+  authors?: string[]; venue?: string; arxiv_id?: string | null;
+  abstract?: string; abstract_short?: string;
+  page_flags?: Record<number, string>;
 };
+
+type PaperPage = { papers: Paper[]; total: number; limit: number;
+  next_cursor: string | null };
 
 // 全局缩略图 URL 缓存——避免同一 paper_id 重复请求
 const coverCache = new Map<string, string>();
@@ -44,9 +52,15 @@ function withCoverSlot<T>(task: () => Promise<T>): Promise<T> {
   });
 }
 
-async function listPapers(): Promise<Paper[]> {
-  const j = await apiJson<{ papers: Paper[] }>("/api/papers");
-  return j.papers || [];
+async function listPapers(opts: { category?: string; cursor?: string;
+                                    limit?: number } = {}): Promise<PaperPage> {
+  const qs = new URLSearchParams();
+  qs.set("limit", String(opts.limit ?? 30));
+  if (opts.category && opts.category !== "all") qs.set("category", opts.category);
+  if (opts.cursor) qs.set("cursor", opts.cursor);
+  const j = await apiJson<PaperPage>(`/api/papers?${qs.toString()}`);
+  return { papers: j.papers || [], total: j.total ?? 0,
+           limit: j.limit ?? 30, next_cursor: j.next_cursor ?? null };
 }
 
 async function loadCover(paperId: string): Promise<string | null> {
@@ -185,8 +199,28 @@ function PaperCard({ p, onDelete, selected, onToggle }: {
   );
 }
 
+
+/** 列表行的状态标签：只保留用户能理解的四种，其余归为「处理中」。 */
+function statusLabel(status?: string): string {
+  switch (status) {
+    case "ready": return "可阅读";
+    case "processing": return "处理中";
+    case "failed": return "失败";
+    case "duplicate": return "重复";
+    default: return "处理中";
+  }
+}
+
 export default function LibraryPage() {
   const [papers, setPapers] = useState<Paper[]>([]);
+  // 折叠列表（阶段 A）：一次只拉 30 条，滚到底再续；total 用来显示「已显示 X / 共 Y」
+  const [total, setTotal] = useState(0);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [category, setCategory] = useState<string>("all");
+  const [expanded, setExpanded] = useState<string | null>(null);   // accordion：同时只开一行
+  const [summaries, setSummaries] = useState<Record<string, Paper>>({});
+  const [loadingMore, setLoadingMore] = useState(false);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -287,10 +321,14 @@ export default function LibraryPage() {
     } finally { setArxivBusy(false); }
   }
 
-  async function refresh(silent = false) {    if (!silent) setLoading(true);
+  async function refresh(silent = false) {
+    if (!silent) setLoading(true);
     setLoadErr(null);
     try {
-      setPapers(await listPapers());
+      const page = await listPapers({ category, limit: 30 });
+      setPapers(page.papers);
+      setTotal(page.total);
+      setCursor(page.next_cursor);
     } catch (e) {
       setLoadErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -298,7 +336,77 @@ export default function LibraryPage() {
     }
   }
 
-  useEffect(() => { refresh(); }, []);
+  // 换分类就重新取第一页。分类过滤放在服务端而不是前端：
+  // 文库一页只加载 30 条，纯前端筛选只能在「已加载」里筛，200 篇时会漏。
+  useEffect(() => {    refresh();    setExpanded(null);  }, [category]);
+
+  async function loadMore() {
+    if (!cursor || loadingMore || loading) return;
+    setLoadingMore(true);
+    try {
+      const page = await listPapers({ category, cursor, limit: 30 });
+      setPapers(prev => {
+        const seen = new Set(prev.map(p => p.id));
+        return [...prev, ...page.papers.filter(p => !seen.has(p.id))];
+      });
+      setTotal(page.total);
+      setCursor(page.next_cursor);
+    } catch {
+      /* 续页失败不覆盖已展示内容，滚动可以重试 */
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  // 滚动到底部前 300px 自动续页（IntersectionObserver，不引入虚拟列表库）
+  useEffect(() => {
+    if (!cursor) return;
+    const el = sentinelRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some(e => e.isIntersecting)) loadMore();
+    }, { rootMargin: "300px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [cursor, loadingMore, loading, papers.length]);
+
+  // 展开行：同一时间只开一篇（accordion），展开时才请求封面与摘要
+  async function toggleExpand(p: Paper) {
+    if (expanded === p.id) { setExpanded(null); return; }
+    setExpanded(p.id);
+    if (summaries[p.id]) return;
+    try {
+      const s = await apiJson<Paper>(`/api/papers/${p.id}/summary`);
+      setSummaries(prev => ({ ...prev, [p.id]: s }));
+    } catch {
+      /* 摘要失败只影响展开内容，不影响列表本身 */
+    }
+  }
+
+  async function changeCategory(id: string, next: string) {
+    const prev = papers.find(p => p.id === id)?.category;
+    setPapers(list => list.map(p => p.id === id
+      ? { ...p, category: next, category_source: "manual" } : p));
+    setSummaries(map => map[id]
+      ? { ...map, [id]: { ...map[id], category: next, category_source: "manual" } }
+      : map);
+    try {
+      const r = await apiFetch(`/api/papers/${id}/category`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ category: next }),
+      });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({} as any));
+        throw new Error(j.detail || `HTTP ${r.status}`);
+      }
+    } catch (e) {
+      // 回滚乐观更新，并把原因说清楚
+      setPapers(list => list.map(p => p.id === id
+        ? { ...p, category: prev } : p));
+      setToast(`分类保存失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 
   // 删除：单篇 / 批量 / 清空，均需「两个独立交互」确认
   const [delTarget, setDelTarget] = useState<Paper | null>(null);
@@ -822,21 +930,99 @@ export default function LibraryPage() {
             <ErrorState title="文库载入失败" message={loadErr} onRetry={() => refresh()} />
           </div>
         ) : (
-        <div className="grid papers" style={{ marginTop: 12 }}>
-          {papers.map((p) => (
-            <PaperCard key={p.id} p={p} onDelete={openDeleteOne}
-              selected={selected.includes(p.id)}
-              onToggle={(id) => setSelected(ids => ids.includes(id)
-                ? ids.filter(x => x !== id) : [...ids, id])} />
-          ))}
-          {papers.length === 0 && (
-            <div style={{ gridColumn: "1 / -1" }}>
-              <Empty icon="📚" title="文库还是空的"
-                desc="上传第一篇 PDF，系统会自动完成版式解析、参考文献抽取与语义去重。"
-                action={<button className="btn ghost" onClick={() => inputRef.current?.click()}>上传第一篇 PDF</button>} />
-            </div>
-          )}
-        </div>
+        <>
+          <div className="cat-bar" role="tablist" aria-label="按分类筛选">
+            <button role="tab" aria-selected={category === "all"}
+              className={`cat-tab${category === "all" ? " active" : ""}`}
+              onClick={() => setCategory("all")}>全部</button>
+            {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
+              <button key={key} role="tab" aria-selected={category === key}
+                className={`cat-tab${category === key ? " active" : ""}`}
+                onClick={() => setCategory(key)}>{label}</button>
+            ))}
+          </div>
+
+          <div className="paper-list" style={{ marginTop: 10 }}>
+            {papers.map((p, idx) => {
+              const open = expanded === p.id;
+              const full: Paper = {
+                ...p, ...(summaries[p.id] || {}),
+                // 瘦列表只带 is_scanned 布尔；卡片组件读的是 page_flags，
+                // 这里补一层映射，免得「含扫描页」徽标在展开后消失
+                page_flags: p.is_scanned ? { 0: "scanned" } : {},
+              };
+              return (
+                <div key={p.id} className="paper-row" data-open={open}>
+                  <button className="paper-row-head" onClick={() => toggleExpand(p)}
+                    aria-expanded={open} aria-controls={`row-${p.id}`}>
+                    <span className="row-idx">{idx + 1}</span>
+                    <span className="row-caret" aria-hidden>{open ? "▾" : "▸"}</span>
+                    <span className="row-title">{p.title || "(未命名)"}</span>
+                    <CategoryBadge category={p.category} source={p.category_source} short />
+                    <span className="row-pages">{p.num_pages} 页</span>
+                    <span className="row-status" data-s={p.status}>{statusLabel(p.status)}</span>
+                  </button>
+                  {open && (
+                    <div className="paper-row-body" id={`row-${p.id}`}>
+                      {summaries[p.id] ? (
+                        <>
+                          <PaperCard p={full} onDelete={openDeleteOne}
+                            selected={selected.includes(p.id)}
+                            onToggle={(id) => setSelected(ids => ids.includes(id)
+                              ? ids.filter(x => x !== id) : [...ids, id])} />
+                          <div className="row-extra">
+                            <div className="row-cat-line">
+                              <span className="row-cat-label">分类</span>
+                              <CategoryBadge category={full.category}
+                                source={full.category_source} />
+                              <select className="row-cat-select" value={full.category || "other"}
+                                aria-label="修改分类"
+                                onChange={e => changeCategory(p.id, e.target.value)}>
+                                {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
+                                  <option key={key} value={key}>{label}</option>
+                                ))}
+                              </select>
+                              <span className="row-cat-src">
+                                {full.category_source === "manual" ? "手动指定"
+                                  : full.category_source === "llm" ? "模型判定"
+                                  : "关键词规则"}
+                                {typeof full.category_confidence === "number"
+                                  && full.category_confidence > 0
+                                  ? ` · 置信度 ${(full.category_confidence * 100).toFixed(0)}%` : ""}
+                              </span>
+                            </div>
+                            {full.abstract_short && (
+                              <p className="row-abstract">{full.abstract_short}
+                                {full.abstract && full.abstract.length > 200 ? "…" : ""}</p>
+                            )}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="sk-label">正在载入摘要…</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {papers.length === 0 && (
+              <Empty icon="📚" title={category === "all" ? "文库还是空的" : "该分类下还没有论文"}
+                desc={category === "all"
+                  ? "上传第一篇 PDF，系统会自动完成版式解析、参考文献抽取、语义去重与自动分类。"
+                  : "换个分类看看，或用「全部」查看整库。"}
+                action={category === "all"
+                  ? <button className="btn ghost" onClick={() => inputRef.current?.click()}>上传第一篇 PDF</button>
+                  : <button className="btn ghost" onClick={() => setCategory("all")}>查看全部</button>} />
+            )}
+          </div>
+
+          <div className="row-count" aria-live="polite">
+            已显示 {papers.length} / 共 {total} 篇
+            {papers.length < total ? " · 继续向下滚动加载" : ""}
+            {loadingMore ? " · 正在加载…" : ""}
+          </div>
+          <div ref={sentinelRef} style={{ height: 1 }} />
+        </>
         )}
       </section>
 

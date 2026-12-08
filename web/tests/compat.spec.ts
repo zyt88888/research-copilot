@@ -28,9 +28,10 @@ test("首页可渲染：顶栏与上传入口都在", async ({ page }) => {
 
 test("论文列表非空（后端可达、列表接口可用）", async ({ page }) => {
   await page.goto("/");
-  const cards = page.locator(".paper");
-  await expect(cards.first()).toBeVisible({ timeout: 20_000 });
-  expect(await cards.count()).toBeGreaterThan(0);
+  // 阶段 A 起文库是折叠列表：行是 .paper-row，卡片 .paper 只在展开后才存在
+  const rows = page.locator(".paper-row");
+  await expect(rows.first()).toBeVisible({ timeout: 20_000 });
+  expect(await rows.count()).toBeGreaterThan(0);
 });
 
 test("上传入口可点击、可聚焦（键盘与触摸都能触发）", async ({ page }) => {
@@ -50,7 +51,7 @@ test("窄屏无横向溢出（375px 硬约束）", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
   // 等列表真正渲染完再量：dev 模式首屏要编译，固定 sleep 会量到骨架屏
-  await expect(page.locator(".paper").first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator(".paper-row").first()).toBeVisible({ timeout: 20_000 });
   const overflow = await page.evaluate(() => {
     const doc = document.documentElement;
     return {
@@ -69,9 +70,12 @@ test("窄屏无横向溢出（375px 硬约束）", async ({ page }) => {
 test("危险操作弹窗在窄屏可用（vh → dvh 兜底）", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
-  // 先等列表到位，否则「删除」按钮还没渲染就被当成「没有可删论文」跳过
-  await expect(page.locator(".paper").first()).toBeVisible({ timeout: 20_000 });
-  const del = page.locator(".paper").first().getByRole("button", { name: /删除/ });
+  // 先等列表到位，再展开第一行——折叠行里没有按钮，删除按钮在展开区
+  await expect(page.locator(".paper-row").first()).toBeVisible({ timeout: 20_000 });
+  await page.locator(".paper-row-head").first().click();
+  await expect(page.locator(".paper-row-body")).toBeVisible();
+  const del = page.locator(".paper-row-body").first()
+    .getByRole("button", { name: /删除/ });
   if (!(await del.count())) test.skip(true, "当前文库没有可删除的论文");
   await del.click();
   const dialog = page.locator(".danger-dialog");

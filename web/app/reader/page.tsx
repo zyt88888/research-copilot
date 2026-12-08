@@ -1,7 +1,7 @@
 ﻿"use client";
 import { apiBase } from "../../lib/apiBase";
 import { apiFetch, errorMessage } from "../../lib/http";
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Empty, ErrorState, Skeleton, SkeletonCard } from "../../components/State";
 
@@ -159,29 +159,57 @@ function Inner() {
     } finally { setPickLoading(false); }
   }
 
+  // 按页窗口加载：读者页一次只渲染一页，但翻页要连续，所以按 20 页一个窗口取。
+  // 541 页那篇全量是 1851KB / 3605 个块，一次性解析会让首屏卡死；
+  // 20 页窗口约 52KB。窗口覆盖当前页时不重复请求，翻出窗口才换。
+  const chunkWin = useRef<{ from: number; to: number } | null>(null);
+
+  const loadChunkWindow = useCallback(async (fromPage: number, totalPages: number) => {
+    if (!pid) return;
+    const last = totalPages || fromPage + 19;
+    const from = Math.max(1, Math.min(fromPage, Math.max(1, last - 19)));
+    const to = Math.min(last, from + 19);
+    const win = chunkWin.current;
+    if (win && from >= win.from && from <= win.to && to <= win.to) return;
+    const r = await fetch(
+      `${apiBase()}/api/papers/${pid}/chunks?from_page=${from}&to_page=${to}`);
+    if (!r.ok) throw new Error(`论文内容载入失败（HTTP ${r.status}）`);
+    const j = await r.json();
+    chunkWin.current = { from, to };
+    setChunks(j.chunks || []);
+  }, [pid]);
+
   useEffect(() => {
     if (!pid) return;
     setErr(null);
+    chunkWin.current = null;
     // 支持 /reader?id=&page=#bbox=x0,y0,x1,y1 的引用深链
     Promise.all([
       fetch(`${apiBase()}/api/papers/${pid}`).then(r => {
         if (!r.ok) throw new Error(`论文信息载入失败（HTTP ${r.status}）`);
         return r.json();
       }),
-      fetch(`${apiBase()}/api/papers/${pid}/chunks`).then(r => {
-        if (!r.ok) throw new Error(`论文内容载入失败（HTTP ${r.status}）`);
-        return r.json();
-      }),
       fetch(`${apiBase()}/api/papers/${pid}/refs`)
         .then(r => (r.ok ? r.json() : { refs: [] })).catch(() => ({ refs: [] })),
-    ]).then(([m, c, rf]) => {
-      setMeta(m); setChunks(c.chunks || []);
+    ]).then(async ([m, rf]) => {
+      setMeta(m);
       setRefsTotal((rf.refs || []).length);
       setRefsList(rf.refs || []);
       const p = Math.min(Math.max(wantPage || 1, 1), m.num_pages || 1);
       setPage(p - 1);
+      await loadChunkWindow(p, m.num_pages || 0);
     }).catch(e => setErr(e instanceof Error ? e.message : String(e)));
-  }, [pid, reloadKey]);
+  }, [pid, reloadKey, wantPage, loadChunkWindow]);
+
+  // 翻页到窗口外才补拉，避免每翻一页都重新请求 20 页
+  useEffect(() => {
+    if (!pid || !meta) return;
+    const p = page + 1;
+    const win = chunkWin.current;
+    if (win && p >= win.from && p <= win.to) return;
+    loadChunkWindow(p, meta.num_pages || 0)
+      .catch(e => setErr(e instanceof Error ? e.message : String(e)));
+  }, [page, meta, pid, loadChunkWindow]);
 
   // 证据深链定位：分块就绪后按 bbox 精确定位；匹配不到则回退到该页首个段落，
   // 保证「点击证据 → 打开对应页并高亮」不会静默失效
