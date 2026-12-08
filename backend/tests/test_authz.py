@@ -332,6 +332,43 @@ def test_clear_library_does_not_touch_other_user(seed):
     assert store.paper_meta(seed.B["id"], "paper-b", columns="id")
 
 
+def test_clear_library_invalidates_cache_before_returning(seed, monkeypatch):
+    """清空文库必须在**返回前**就让缓存失效，且不能挪到后台线程。
+
+    真实用户的操作顺序是：打开文库 → 点「清空」→ 页面刷新。原来 `DELETE /api/papers`
+    把版本号递增交给后台线程（async_cleanup），DELETE 已经返回 200 之后紧接着的 GET
+    仍可能命中旧缓存桶，把那篇已删的论文又列出来——用户只会认为没删掉，再点一次。
+
+    为什么不用「删完再 GET 是空的」来判定：这条在旧代码上也几乎总是通过，后台线程
+    往往在下一个请求之前就跑完了（实测 20 次里 0 次复现），只有真实 uvicorn + 并发
+    下才会撞上。所以这里直接断言**执行线程**：失效动作必须发生在处理请求的那个线程上。
+    """
+    import threading
+
+    real_del = store.delete_all_papers
+    threads: dict[str, int] = {}
+
+    def del_spy(user_id, async_cleanup=False):
+        threads["request"] = threading.get_ident()
+        return real_del(user_id, async_cleanup=async_cleanup)
+
+    real_bump = store.bump_graph_version
+
+    def bump_spy(user_id):
+        threads.setdefault("bump", threading.get_ident())
+        return real_bump(user_id)
+
+    monkeypatch.setattr(store, "delete_all_papers", del_spy)
+    monkeypatch.setattr(store, "bump_graph_version", bump_spy)
+
+    assert seed.a.delete("/api/papers").json()["deleted"] == 1
+    assert "bump" in threads, "清空文库没有让缓存失效"
+    assert threads["bump"] == threads["request"], (
+        "版本号递增跑到了后台线程，DELETE 返回后紧接着的 GET 会命中旧缓存桶")
+
+    assert seed.a.get("/api/papers").json()["papers"] == []
+
+
 def test_delete_others_paper_does_not_delete(seed):
     """DELETE 别人的论文返回 404，且对方数据仍在。"""
     assert seed.a.delete("/api/papers/paper-b").status_code == 404
@@ -376,6 +413,52 @@ def test_duplicate_register_returns_409(adb, captured_codes):
                                         "password": "abc12345", "role": "student"})
     assert second.status_code == 409
     assert "已注册" in second.json()["detail"]
+
+
+def test_register_reports_409_when_code_was_taken_by_the_winner(adb, monkeypatch):
+    """并发注册的输家：码被抢走，但账号已被对方建出来 → 应当报 409 而不是「码已使用」。
+
+    真并发下这个顺序不稳定（输家的 consume 可能早于赢家提交账号），所以这里
+    直接把「consume 时账号已经存在」这个状态构造出来，锁住分支语义：对调用方
+    来说真正的原因是「这个邮箱已经注册过了」，报「验证码已使用」会让他再去
+    要一条新码，白绕一圈还卡在同一个 409 上。
+    """
+    from app.api import auth as auth_api
+    from app.services import verify as verify_mod
+
+    client = TestClient(app)
+    account = "stolen@test.local"
+
+    def steal_then_fail(acct, purpose, code):
+        # 模拟对手请求：在毫秒之前把账号建好、并把同一个码消费掉。
+        # 前置查重跑的时候账号还不存在，所以必然走到 consume 这一支。
+        auth.create_user(acct, "abc12345")
+        raise verify_mod.VerifyError("验证码已使用，请重新获取", 400, "CODE_USED")
+
+    monkeypatch.setattr(auth_api.verify, "consume", steal_then_fail)
+    r = client.post("/api/auth/register",
+                    json={"account": account, "code": "123456",
+                          "password": "abc12345", "role": "student"})
+    assert r.status_code == 409, r.text
+    assert "已注册" in r.json()["detail"]
+
+
+def test_register_keeps_code_used_error_when_account_absent(adb, monkeypatch):
+    """同一个分支的另一半：账号确实还不存在时，不能把「码已使用」改写成 409。"""
+    from app.api import auth as auth_api
+    from app.services import verify as verify_mod
+
+    client = TestClient(app)
+
+    def fail(acct, purpose, code):
+        raise verify_mod.VerifyError("验证码已使用，请重新获取", 400, "CODE_USED")
+
+    monkeypatch.setattr(auth_api.verify, "consume", fail)
+    r = client.post("/api/auth/register",
+                    json={"account": "fresh@test.local", "code": "123456",
+                          "password": "abc12345", "role": "student"})
+    assert r.status_code == 400, r.text
+    assert "已使用" in r.json()["detail"]
 
 
 def test_six_failed_logins_lock_the_account(adb):

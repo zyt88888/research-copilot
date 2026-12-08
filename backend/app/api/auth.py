@@ -173,6 +173,12 @@ def register(body: RegisterBody, request: Request, response: Response):
     try:
         verify.consume(account, "register", body.code)
     except verify.VerifyError as exc:
+        # 并发注册时同一个码只会被一个请求消费掉，另一个会拿到「已使用」。
+        # 但对方此刻可能已经把账号建出来了——对调用方来说真因是「已注册」，
+        # 报「验证码已使用」会让人以为码过期、再去要一条新码，白绕一圈。
+        if db.query("SELECT 1 FROM users WHERE account=?", (account,)):
+            raise HTTPException(status_code=409,
+                                detail="该账号已注册，请直接登录") from exc
         raise HTTPException(status_code=exc.status, detail=exc.message) from exc
     try:
         user = auth.create_user(account, body.password, role=body.role,

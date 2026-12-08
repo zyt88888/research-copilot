@@ -259,8 +259,26 @@ def _remove_assets(user_id: str, meta: dict | None) -> None:
             pass
 
 
+def _invalidate_library(user_id: str) -> None:
+    """让读路径立刻看到「这一篇/整库已经删了」。
+
+    必须**同步**执行。版本号与列表响应缓存是读路径的判据，把它们丢进后台
+    线程就会出现一个真实窗口：`DELETE /api/papers` 已经返回 200 deleted=1，
+    紧接着 `GET /api/papers` 仍命中旧缓存桶、照样把那篇列出来——用户只会
+    认为「没删掉」，然后再点一次。
+
+    相对删除本身（几千行 chunks + 磁盘文件），这三步可以忽略：
+    bump_version 是内存自增，bump_graph_version 是两条小 SQL，
+    reset_list_cache 是清内存字典——真正贵的是 `_remove_assets` 的磁盘 IO，
+    那个才需要放后台。
+    """
+    bump_version()
+    bump_graph_version(user_id)
+    reset_list_cache(user_id)
+
+
 def delete_paper(user_id: str, paper_id: str, async_cleanup: bool = False) -> None:
-    """删除单篇论文的 DB 记录；async_cleanup=True 时 bump_version/删文件放后台线程。
+    """删除单篇论文的 DB 记录；async_cleanup=True 时只把**删文件**放后台。
 
     所有 DELETE 都带 `user_id=?`：拿别人的 paper_id 调用只会删到 0 行，
     调用方（API 层）先用 paper_meta 校验归属并对非本人返回 404。
@@ -275,22 +293,16 @@ def delete_paper(user_id: str, paper_id: str, async_cleanup: bool = False) -> No
                      (paper_id, user_id))
         conn.execute("DELETE FROM translations WHERE paper_id=? AND user_id=?",
                      (paper_id, user_id))
+    _invalidate_library(user_id)
     if async_cleanup:
-        _th.Thread(target=_cleanup_after_delete, args=(user_id, meta),
+        _th.Thread(target=_remove_assets, args=(user_id, meta),
                    daemon=True).start()
     else:
-        _cleanup_after_delete(user_id, meta)
-
-
-def _cleanup_after_delete(user_id: str, meta: dict | None) -> None:
-    """删论文后的收尾：文件清理 + 版本号递增（可在后台执行）。"""
-    _remove_assets(user_id, meta)
-    bump_version()
-    bump_graph_version(user_id)
+        _remove_assets(user_id, meta)
 
 
 def delete_all_papers(user_id: str, async_cleanup: bool = False) -> int:
-    """清空该用户的文库；async_cleanup=True 时版本 bump 放后台。
+    """清空该用户的文库；async_cleanup=True 时只把**删文件**放后台。
 
     阶段 B 前这里是 `DELETE FROM papers`（不带条件）——A 点「清空文库」
     会把 B 的数据一起删掉，是破坏性最强的一个泄漏点（提示词 4.9 第 3 条）。
@@ -306,18 +318,18 @@ def delete_all_papers(user_id: str, async_cleanup: bool = False) -> int:
         count = len(metas)
         for table in ("papers", "chunks", "refs", "translations"):
             conn.execute(f"DELETE FROM {table} WHERE user_id=?", (user_id,))
-    for m in metas:
-        _remove_assets(user_id, m)
+    _invalidate_library(user_id)
     if async_cleanup:
-        _th.Thread(target=_bump_versions_only, args=(user_id,), daemon=True).start()
+        _th.Thread(target=_remove_assets_bulk, args=(user_id, metas),
+                   daemon=True).start()
     else:
-        _bump_versions_only(user_id)
+        _remove_assets_bulk(user_id, metas)
     return count
 
 
-def _bump_versions_only(user_id: str) -> None:
-    bump_version()
-    bump_graph_version(user_id)
+def _remove_assets_bulk(user_id: str, metas: list[dict]) -> None:
+    for m in metas:
+        _remove_assets(user_id, m)
 
 
 def batch_delete_papers(user_id: str, ids: list[str]) -> list[dict]:
@@ -351,8 +363,11 @@ def batch_delete_papers(user_id: str, ids: list[str]) -> list[dict]:
             metas.append(meta)
             results.append({"id": pid, "ok": True, "deleted_chunks": n_chunks,
                             "deleted_refs": n_refs})
+    # 整个事务提交后才失效：中途异常会回滚，此时清缓存等于白清
+    if metas:
+        _invalidate_library(user_id)
     for meta in metas:
-        _cleanup_after_delete(user_id, meta)
+        _remove_assets(user_id, meta)
     return results
 
 

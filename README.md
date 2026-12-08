@@ -136,6 +136,16 @@ python scripts/migrate_add_users.py --owner you@example.com --take-over-legacy
 python scripts/acceptance.py      # 检索/图谱/去重等离线自检，不需要登录
 ```
 
+想在不打开前端的情况下走一遍完整闭环（上传 → 去重 → 覆盖 → 问答 → 图谱 → Agent SSE）：
+
+```bash
+python scripts/demo_e2e.py                    # 默认连 127.0.0.1:8000
+RC_BASE=http://127.0.0.1:8011 python scripts/demo_e2e.py   # 换端口
+```
+
+脚本用**游客**拿会话 cookie，不需要邮箱验证码、也不需要配 SMTP；跑完会主动登出，
+顺带验证一遍游客数据真删。
+
 ---
 
 ## 4. 配置项（`backend/.env`）
@@ -536,6 +546,7 @@ track_runs / graph_cache）全部加 `user_id` + 复合索引。
 | 防探测 | 账号不存在也走一遍哈希；失败文案统一「账号或密码错误」 | 否则登录接口就是账号枚举器 |
 | CSRF | 非安全方法（POST/PUT/PATCH/DELETE）校验 Origin/Referer，不符 403 | 挂在 `get_current_user` 同一个依赖里，不做中间件，避免新接口漏挂 |
 | 注册查重 | `POST /api/auth/register` 409；并发注册由唯一约束兜底 | 4.11 第 8 条 |
+| 验证码消费 | `UPDATE ... WHERE id=? AND consumed_at IS NULL` 由 rowcount 定胜负 | 「先查未消费再更新」会让两个并发请求消费同一个码 |
 
 **密码规则**（后端强制，前端只做实时三点提示）：
 `^[A-Za-z0-9!.,?]{8,32}$` + 「字母 / 数字 / 符号」至少两类 + 不在弱密码表。
@@ -579,6 +590,15 @@ track_runs / graph_cache）全部加 `user_id` + 复合索引。
 `data/code_artifacts` 改到 `data/users/{uid}/artifacts`（文件名带随机 token
 「猜不到」不等于隔离）。
 
+还有一处不属于越权、但同样会让用户看到「不该看到的东西」：**删除后的缓存失效**。
+`DELETE /api/papers` 原来把版本号递增交给后台线程（`async_cleanup=True`），
+于是「清空文库已返回 200」和「列表缓存真正失效」之间有窗口——真实 uvicorn 下
+紧接着的 `GET /api/papers` 会命中旧缓存桶，把已删的论文照旧列出来，用户以为没删掉
+再点一次。现在拆成两半：`bump_version` / `bump_graph_version` / `reset_list_cache`
+（内存自增 + 两条小 SQL + 清字典）在**返回前同步**做完，只有删文件这种磁盘 IO
+才放后台。`test_authz.py::test_clear_library_invalidates_cache_before_returning`
+按**执行线程**断言，改回后台线程立刻红。
+
 ### 双后端一致性
 
 数据层同时支持 SQLite 与 PostgreSQL + pgvector，两处方言差异单独收口：
@@ -592,13 +612,42 @@ track_runs / graph_cache）全部加 `user_id` + 复合索引。
 
 ```bash
 cd backend
-python -m pytest -q                                   # SQLite: 365 passed, 22 skipped
+python -m pytest -q                                   # SQLite: 371 passed, 22 skipped
 # 双后端都跑：
 DATABASE_URL=postgresql://research:research@localhost:5432/research \
-  python -m pytest -q                                 # PostgreSQL: 365 passed, 22 skipped
+  python -m pytest -q                                 # PostgreSQL: 371 passed, 22 skipped
 python scripts/migrate_add_users.py --dry-run          # 预演
 python scripts/migrate_add_users.py                    # 落库
 ```
+
+4.11 第 1–9 条端到端实测（两个真实注册账号 + 一个游客，跑在独立数据目录上）。
+脚本已留在仓库里，可重复跑：
+
+```bash
+DATA_DIR=<repo>/data/accept_b python -m uvicorn app.main:app --port 8012   # 终端 1
+DATA_DIR=<repo>/data/accept_b python scripts/accept_stage_b.py            # 终端 2
+```
+
+```
+4.11-1  A 文库 ['821ba5175c23'] / B 文库 ['38f8cf62d889']，无交集
+4.11-2  14 条论文接口（papers/{id} / chunks / pdf / summary / refs / refs/quality /
+        export / figures / figures/1/image / figures/{id}/{n} / thumbnails /
+        category / drill / DELETE）→ 全 404
+4.11-3  drill 任务 4 条 + ingest 任务 7 条 → 全 404；B 自己取同一个 id 仍是 200
+4.11-4  A 问「RoBERTa 的 dynamic masking…」，sources = 空集，B 的正文没出现
+4.11-5  A 清空 deleted=1 → 立刻再读 A 剩 0 篇；B 那篇还在、uploads 目录还在
+4.11-6  abc12345 ✅ / abcdefg! ✅ / 12345678 ❌ / abc123@x ❌ / ab1! ❌ / password ❌
+4.11-7  游客 1 篇 → 退出 purged={papers:1, chunks:313, files:true}；
+        papers/chunks/users 计数全 0，users/{uid} 目录不存在，旧 cookie 401
+4.11-8  并发两次：[200, 400]，库里只有 1 个该账号；补一条新码再注册 → 409
+4.11-9  前 6 次 401，第 7 次 429「尝试次数过多，请 15 分钟后再试」，
+        锁定期内正确密码也拒
+```
+
+> 4.11 第 8 条的口径说明：两个请求**同时**打进来时，输家可能拿到 409（对方已把账号
+> 建出来）或 400「验证码已使用」（同一个码只能被消费一次，输家抢先消费时账号还没
+> 提交）。两者都是明确的 4xx、都不会建出第二个账号；顺序重试（拿到新码再注册）
+> 稳定返回 409。这里没有为了凑一个固定的 409 去放宽验证码语义。
 
 演示库（23 篇）存量归属实测：
 

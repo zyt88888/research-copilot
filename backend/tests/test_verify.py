@@ -140,6 +140,42 @@ def test_code_cannot_be_consumed_twice(vdb, captured_codes):
     assert "已使用" in exc.value.message
 
 
+def test_concurrent_consume_only_lets_one_through(vdb, captured_codes):
+    """同一个码被两个请求同时校验时，只能有一个拿到。
+
+    这是 4.11 第 8 条并发注册暴露出来的：`consume` 原来是「SELECT 未消费行 →
+    比对 hash → UPDATE consumed_at」，两个请求都能读到那一行、都能更新成功，
+    同一个码就被用了两遍，最后靠 users 的唯一约束才没建出两个账号。
+    现在条件写进 UPDATE 的 WHERE，由数据库定胜负。
+    """
+    import threading
+
+    verify.issue("race@test.local", "register", "1.1.1.1")
+    code = captured_codes["race@test.local"]
+    ok: list[str] = []
+    err: list[str] = []
+    lock = threading.Lock()
+    barrier = threading.Barrier(4)
+
+    def one() -> None:
+        barrier.wait()          # 四个线程尽量同时进 consume，放大竞态窗口
+        try:
+            rid = verify.consume("race@test.local", "register", code)
+            with lock:
+                ok.append(rid)
+        except verify.VerifyError as exc:
+            with lock:
+                err.append(exc.code)
+
+    ts = [threading.Thread(target=one) for _ in range(4)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(ok) == 1, f"同一个码不该被消费多次，实际 {len(ok)} 次"
+    assert err == ["CODE_USED"] * 3
+
+
 def test_code_is_bound_to_purpose(vdb, captured_codes):
     """注册码不能拿去改密码。"""
     verify.issue("i@test.local", "register", "1.1.1.1")

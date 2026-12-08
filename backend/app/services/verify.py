@@ -212,8 +212,15 @@ def consume(account: str, purpose: str, code: str) -> str:
         left = MAX_ATTEMPTS - attempts
         raise VerifyError(f"验证码错误，还可尝试 {left} 次", 400, "CODE_MISMATCH")
 
-    db.execute("UPDATE verification_codes SET consumed_at=? WHERE id=?",
-               (now(), row["id"]))
+    # 「检查未消费 → UPDATE」之间不能有缝：两个并发请求会分别读到同一行
+    # 未消费记录，然后各写一次 consumed_at，同一个码就被用了两遍。
+    # 把条件塞进 UPDATE 的 WHERE，由数据库保证只有一个请求拿到 rowcount=1。
+    with db.get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE verification_codes SET consumed_at=? "
+            "WHERE id=? AND consumed_at IS NULL", (now(), row["id"]))
+        if not (cur.rowcount or 0):
+            raise VerifyError("验证码已使用，请重新获取", 400, "CODE_USED")
     return row["id"]
 
 
