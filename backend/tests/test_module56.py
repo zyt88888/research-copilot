@@ -17,16 +17,26 @@ from app import db, settings  # noqa: E402
 from app.services import copilot, llm, store, survey, translate  # noqa: E402
 
 
+# 当前用例的测试用户 id（由 lib 夹具建好）
+UID = ""
+
+
 @pytest.fixture()
 def lib(tmp_path, monkeypatch):
+    """临时库 + 一个真实用户；缓存按 uid 分槽，用 forget_user 清。"""
+    from conftest import new_user
+
     data = tmp_path / "data"
     (data / "uploads").mkdir(parents=True)
     monkeypatch.setattr(db, "DB_PATH", str(data / "app.db"))
     monkeypatch.setattr(settings, "DATA_DIR", data)
+    monkeypatch.setattr(settings, "USERS_DIR", data / "users")
     db.init_db()
-    store._cache.clear()
-    store._sec_cache.clear()
-    store.bump_graph_version()
+    global UID
+    UID = new_user(account="module56@test.local")["id"]
+    store.reset_list_cache()
+    store.forget_user(UID)
+    store.bump_graph_version(UID)
     monkeypatch.setattr(llm, "is_available", lambda: False)
     return data
 
@@ -34,22 +44,23 @@ def lib(tmp_path, monkeypatch):
 def add_paper(pid: str, title: str, abstract: str, year: int,
               chunks: list[tuple[str, str, str]] | None = None,
               refs: list[dict] | None = None) -> None:
+    """直接写库造数据（绕过 ingest），所有行都带当前用户的 user_id。"""
     db.execute(
-        "INSERT OR REPLACE INTO papers(id,title,authors,year,abstract,arxiv_id,filename,"
-        "path,num_pages,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (pid, title, json.dumps(["Alice Smith"]), year, abstract, None, "", "", 3,
+        "INSERT OR REPLACE INTO papers(id,user_id,title,authors,year,abstract,arxiv_id,"
+        "filename,path,num_pages,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (pid, UID, title, json.dumps(["Alice Smith"]), year, abstract, None, "", "", 3,
          "2026-01-01T00:00:00+00:00"))
     for i, (section, kind, text) in enumerate(chunks or []):
         db.execute(
-            "INSERT OR REPLACE INTO chunks(id,paper_id,page,bbox,section,level,kind,text,seq) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
-            (f"{pid}:c{i}", pid, 1 + i // 3, "[0,0,0,0]", section, 0, kind, text, i))
+            "INSERT OR REPLACE INTO chunks(id,paper_id,user_id,page,bbox,section,level,kind,"
+            "text,seq) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (f"{pid}:c{i}", pid, UID, 1 + i // 3, "[0,0,0,0]", section, 0, kind, text, i))
     for r in refs or []:
-        db.execute("INSERT INTO refs(paper_id,raw,title,arxiv_id,year) VALUES(?,?,?,?,?)",
-                   (pid, r.get("raw") or r.get("title"), r.get("title"),
-                    r.get("arxiv_id"), r.get("year")))
-    store.bump_version()
-    store.bump_graph_version()
+        db.execute(
+            "INSERT INTO refs(user_id,paper_id,raw,title,arxiv_id,year) VALUES(?,?,?,?,?,?)",
+            (UID, pid, r.get("raw") or r.get("title"), r.get("title"),
+             r.get("arxiv_id"), r.get("year")))
+    store.bump_graph_version(UID)
 
 
 def seed(lib) -> list[str]:
@@ -84,7 +95,7 @@ def seed(lib) -> list[str]:
 
 def test_survey_offline_uses_real_metadata_only(lib):
     ids = seed(lib)
-    out = survey.generate(topic=None, paper_ids=ids)
+    out = survey.generate(UID, topic=None, paper_ids=ids)
     assert out["mode"] == "offline"
     md = out["markdown"]
     assert "## 参考文献" in md
@@ -105,7 +116,7 @@ def test_survey_llm_drops_invalid_citations(lib, monkeypatch):
         llm, "chat",
         lambda *a, **k: ("Transformer 已成为主流 [P1]，长文档效率仍是开放问题 [P9]。\n\n"
                          "## 参考文献\n- Fake, 2020. A Fabricated Reference."))
-    out = survey.generate(topic="长文档建模", paper_ids=ids)
+    out = survey.generate(UID, topic="长文档建模", paper_ids=ids)
     assert out["mode"] == "llm"
     assert "[P1]" in out["markdown"]
     assert "[P9]" not in out["markdown"]
@@ -129,15 +140,15 @@ def test_diagram_graphviz_and_matplotlib_offline(lib):
 
 def test_affiliations_and_figure_listing(lib):
     seed(lib)
-    db.execute("INSERT OR REPLACE INTO chunks(id,paper_id,page,bbox,section,level,kind,text,seq) "
-               "VALUES(?,?,?,?,?,?,?,?,?)",
-               ("p1:fig1", "p1", 2, "[10,10,300,200]", "Results", 0,
+    db.execute("INSERT OR REPLACE INTO chunks(id,paper_id,user_id,page,bbox,section,level,kind,"
+               "text,seq) VALUES(?,?,?,?,?,?,?,?,?,?)",
+               ("p1:fig1", "p1", UID, 2, "[10,10,300,200]", "Results", 0,
                 "figure", "Figure 1: Sparse attention pattern.", 99))
-    store.bump_version()
-    aff = store.affiliations_of("p1")
+    store.bump_graph_version(UID)
+    aff = store.affiliations_of(UID, "p1")
     assert any("Google Research" in a for a in aff)
     from app.api import papers
-    figs = papers.list_figures("p1")
+    figs = papers.list_figures("p1", user={"id": UID})
     assert figs["total"] == 1
     assert figs["figures"][0]["n"] == 1
     assert "Sparse attention" in figs["figures"][0]["caption"]
@@ -145,17 +156,19 @@ def test_affiliations_and_figure_listing(lib):
 
 def test_export_markdown_and_html_with_cached_translation(lib):
     seed(lib)
-    db.execute("INSERT INTO translations(paper_id,chunk_id,lang,text) VALUES(?,?,?,?)",
-               ("p1", "p1:p1:c0", "zh", "Transformer 用自注意力替代循环。"))
+    db.execute("INSERT INTO translations(user_id,paper_id,chunk_id,lang,text) "
+               "VALUES(?,?,?,?,?)",
+               (UID, "p1", "p1:p1:c0", "zh", "Transformer 用自注意力替代循环。"))
     from app.api import papers
 
-    md = papers.export_paper("p1", format="md", lang="both")
+    md = papers.export_paper("p1", format="md", lang="both", user={"id": UID})
     body = md.body.decode("utf-8")
     assert "Attention Is All You Need" in body
     assert "Transformer 用自注意力替代循环" in body
     assert "attachment" in md.headers["content-disposition"]
 
-    html = papers.export_paper("p1", format="html", lang="both").body.decode("utf-8")
+    html = papers.export_paper("p1", format="html", lang="both",
+                               user={"id": UID}).body.decode("utf-8")
     assert html.startswith("<!doctype html>")
     assert "Transformer 用自注意力替代循环" in html
 

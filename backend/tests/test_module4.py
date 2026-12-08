@@ -17,17 +17,35 @@ from app import db, settings  # noqa: E402
 from app.services import citation_quality, drill, insights, store, tracking  # noqa: E402
 
 
+# 当前用例的测试用户 id（由 lib 夹具建好）
+UID = ""
+# 另一个用户：用来确认追踪列表 / 反馈 / 下钻任务都不会跨账号串数据
+OTHER = "u-other"
+
+
 @pytest.fixture()
 def lib(tmp_path, monkeypatch):
+    """临时库 + 两个用户。
+
+    阶段 B 起缓存按 user_id 分槽（`store._caches`），不能用 `store._cache.clear()`
+    一把清空；这里用 `forget_user` 按用户清。追踪模块的两个全局缓存
+    （profile / github）也一并复位，避免上一个用例的热度算分漏进来。
+    """
+    from conftest import new_user
+
     data = tmp_path / "data"
     (data / "uploads").mkdir(parents=True)
     monkeypatch.setattr(db, "DB_PATH", str(data / "app.db"))
     monkeypatch.setattr(settings, "DATA_DIR", data)
+    monkeypatch.setattr(settings, "USERS_DIR", data / "users")
     db.init_db()
-    tracking._profile_cache.update({"key": None, "data": None})
+    tracking._profile_cache.clear()
     tracking._gh_cache.clear()
-    store._cache.clear()
-    store._sec_cache.clear()
+    global UID
+    UID = new_user(account="module4@test.local")["id"]
+    store.reset_list_cache()
+    store.forget_user(UID)
+    store.forget_user(OTHER)
     return data
 
 
@@ -35,23 +53,27 @@ def add_paper(pid: str, title: str, abstract: str = "",
               authors: list[str] | None = None, year: int = 2024,
               chunks: list[tuple[str, str, str]] | None = None,
               refs: list[dict] | None = None,
-              arxiv_id: str | None = None) -> None:
+              arxiv_id: str | None = None, user_id: str | None = None) -> None:
+    """直接写库造数据（绕过 ingest），所有行都带 user_id。"""
     import json
+
+    uid = user_id or UID
     db.execute(
-        "INSERT OR REPLACE INTO papers(id,title,authors,year,abstract,arxiv_id,filename,"
-        "path,num_pages,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (pid, title, json.dumps(authors or ["Alice Smith"], ensure_ascii=False), year,
-         abstract, arxiv_id, "", "", 3, "2026-01-01T00:00:00+00:00"))
+        "INSERT OR REPLACE INTO papers(id,user_id,title,authors,year,abstract,arxiv_id,"
+        "filename,path,num_pages,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (pid, uid, title, json.dumps(authors or ["Alice Smith"], ensure_ascii=False),
+         year, abstract, arxiv_id, "", "", 3, "2026-01-01T00:00:00+00:00"))
     for i, (section, kind, text) in enumerate(chunks or []):
         db.execute(
-            "INSERT OR REPLACE INTO chunks(id,paper_id,page,bbox,section,level,kind,text,seq) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
-            (f"{pid}:c{i}", pid, 1 + i // 3, "[0,0,0,0]", section, 0, kind, text, i))
+            "INSERT OR REPLACE INTO chunks(id,paper_id,user_id,page,bbox,section,level,kind,"
+            "text,seq) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (f"{pid}:c{i}", pid, uid, 1 + i // 3, "[0,0,0,0]", section, 0, kind, text, i))
     for r in refs or []:
-        db.execute("INSERT INTO refs(paper_id,raw,title,arxiv_id,year) VALUES(?,?,?,?,?)",
-                   (pid, r.get("raw") or r.get("title"), r.get("title"),
-                    r.get("arxiv_id"), r.get("year")))
-    store.bump_version()
+        db.execute(
+            "INSERT INTO refs(user_id,paper_id,raw,title,arxiv_id,year) VALUES(?,?,?,?,?,?)",
+            (uid, pid, r.get("raw") or r.get("title"), r.get("title"),
+             r.get("arxiv_id"), r.get("year")))
+    store.bump_graph_version(uid)
 
 
 REF_USED = {"raw": "[1] Vaswani et al. Attention Is All You Need. NeurIPS 2017. arXiv:1706.03762",
@@ -84,7 +106,7 @@ def _refs_paper(pid: str = "p_refs") -> None:
 # --------------------------------------------------------------------------
 def test_citation_quality_marks_perfunctory_reference(lib):
     _refs_paper()
-    res = citation_quality.analyze("p_refs")
+    res = citation_quality.analyze(UID, "p_refs")
     assert res["summary"]["total"] == 2
     used, fake = res["refs"]
     assert used["title"] == "Attention Is All You Need"
@@ -97,14 +119,16 @@ def test_citation_quality_marks_perfunctory_reference(lib):
 
 def test_select_for_drill_filters_perfunctory(lib):
     _refs_paper()
-    res = citation_quality.analyze("p_refs")
+    res = citation_quality.analyze(UID, "p_refs")
     picked = citation_quality.select_for_drill(res, min_score=30, limit=5)
     assert [r["title"] for r in picked] == ["Attention Is All You Need"]
     assert citation_quality.select_for_drill(res, limit=5, quality_filter=False)
 
 
 def test_citation_quality_unknown_paper(lib):
-    assert citation_quality.analyze("missing")["error"]
+    assert citation_quality.analyze(UID, "missing")["error"]
+    # 别人的论文不该被分析到：按 uid 取 chunk，取不到就是 error
+    assert citation_quality.analyze(OTHER, "p_refs")["error"]
 
 
 # --------------------------------------------------------------------------
@@ -114,19 +138,21 @@ def test_drill_refs_only_downloads_high_value(lib, monkeypatch):
     _refs_paper()
     called: list[str] = []
 
-    def fake_fetch(aid, force=False):
+    def fake_fetch(uid, aid, force=False):
         called.append(aid)
         return {"status": "ok", "paper_id": "new1", "title": "Attention Is All You Need"}
 
     monkeypatch.setattr(drill.ingest, "fetch_and_ingest", fake_fetch)
-    started = drill.start("p_refs", limit=3, min_score=30)
+    started = drill.start(UID, "p_refs", limit=3, min_score=30)
     assert started["job_id"] and started["total"] == 1
+    # 别人的 job_id 拿不到（内存任务表也按 uid 校验归属，泄漏点 12 之外的第 5 条）
+    assert drill.get(OTHER, started["job_id"]) is None
     for _ in range(50):
-        job = drill.get(started["job_id"])
+        job = drill.get(UID, started["job_id"])
         if job and job["status"] == "done":
             break
         time.sleep(0.05)
-    job = drill.get(started["job_id"])
+    job = drill.get(UID, started["job_id"])
     assert job["status"] == "done"
     assert called == ["1706.03762"], "应付式引用不应被下钻"
     assert job["items"][0]["status"] == "ok"
@@ -141,15 +167,15 @@ def test_drill_title_uses_similarity_threshold(lib, monkeypatch):
                  "published": "2017-06-12", "summary": "", "authors": [],
                  "pdf_url": "", "comment": "", "categories": []}]
 
-    def fake_fetch(aid, force=False):
+    def fake_fetch(uid, aid, force=False):
         calls.append(aid)
         return {"status": "ok", "paper_id": "x", "title": "Attention Is All You Need"}
 
     monkeypatch.setattr(drill.arxiv, "search_raw", fake_search)
     monkeypatch.setattr(drill.ingest, "fetch_and_ingest", fake_fetch)
-    ok = drill.drill_by_title("Attention is all you need")
+    ok = drill.drill_by_title(UID, "Attention is all you need")
     assert ok["status"] == "ok" and calls == ["1706.03762v7"]
-    miss = drill.drill_by_title("A Totally Different Paper About Cheese")
+    miss = drill.drill_by_title(UID, "A Totally Different Paper About Cheese")
     assert miss["status"] == "not_found" and calls == ["1706.03762v7"]
 
 
@@ -191,11 +217,11 @@ def test_refresh_scores_and_stores_tracks(lib, monkeypatch):
         repo = tracking._repo_from_text(h.get("summary") or "")
         return {"repo": repo, "stars": None, "source": "paper"} if repo else None
 
-    res = tracking.refresh(queries=["retrieval augmented generation"],
+    res = tracking.refresh(UID, queries=["retrieval augmented generation"],
                            search_fn=fake_search, code_lookup=fake_code)
     assert res["status"] == "ok" and res["new"] == 2
 
-    listing = tracking.list_tracks("u1")
+    listing = tracking.list_tracks(UID)
     items = listing["items"]
     assert len(items) == 2
     rag = next(i for i in items if "Retrieval Augmented" in i["title"])
@@ -208,15 +234,15 @@ def test_refresh_scores_and_stores_tracks(lib, monkeypatch):
 
 def test_feedback_reorders_and_persists(lib, monkeypatch):
     _seed_library()
-    tracking.refresh(queries=["retrieval"], search_fn=lambda q, limit=20, sort_by="relevance":
+    tracking.refresh(UID, queries=["retrieval"], search_fn=lambda q, limit=20, sort_by="relevance":
                      _fake_hits(), code_lookup=lambda h: None)
-    items = tracking.list_tracks("u1")["items"]
+    items = tracking.list_tracks(UID)["items"]
     rag = next(i for i in items if "Retrieval" in i["title"])
     bio = next(i for i in items if "Protein" in i["title"])
 
-    tracking.set_feedback(rag["id"], -1, "u1")
-    tracking.set_feedback(bio["id"], 1, "u1")
-    listing = tracking.list_tracks("u1")
+    tracking.set_feedback(UID, rag["id"], -1)
+    tracking.set_feedback(UID, bio["id"], 1)
+    listing = tracking.list_tracks(UID)
     assert listing["personalized"] is True
     by_id = {i["id"]: i for i in listing["items"]}
     assert by_id[rag["id"]]["my_vote"] == -1
@@ -224,14 +250,14 @@ def test_feedback_reorders_and_persists(lib, monkeypatch):
     assert by_id[bio["id"]]["score"] >= by_id[rag["id"]]["score"]
 
     # 多用户互不影响
-    assert all(i["my_vote"] == 0 for i in tracking.list_tracks("u2")["items"])
+    assert all(i["my_vote"] == 0 for i in tracking.list_tracks(OTHER)["items"])
     # 取消点赞
-    tracking.set_feedback(bio["id"], 0, "u1")
-    assert tracking.list_tracks("u1")["items"][0]["my_vote"] in (0, 1)
+    tracking.set_feedback(UID, bio["id"], 0)
+    assert tracking.list_tracks(UID)["items"][0]["my_vote"] in (0, 1)
 
 
 def test_refresh_skips_empty_library(lib):
-    res = tracking.refresh()
+    res = tracking.refresh(UID)
     assert res["status"] == "skipped"
     assert "文献库为空" in res["message"]
 
@@ -240,29 +266,32 @@ def test_refresh_deduplicates_existing_library(lib, monkeypatch):
     _seed_library()
     add_paper("lib3", "Retrieval Augmented Generation with Better Chunk Selection",
               "same paper", arxiv_id="2511.00001v1")
-    res = tracking.refresh(queries=["retrieval"], search_fn=lambda q, limit=20,
+    res = tracking.refresh(UID, queries=["retrieval"], search_fn=lambda q, limit=20,
                            sort_by="relevance": _fake_hits(), code_lookup=lambda h: None)
-    listing = tracking.list_tracks("u1")
+    listing = tracking.list_tracks(UID)
     assert all("2511.00001" not in (i["id"] or "") for i in listing["items"])
     assert res["new"] == 1
 
 
 def test_add_track_to_library_marks_added(lib, monkeypatch):
     _seed_library()
-    tracking.refresh(queries=["retrieval"], search_fn=lambda q, limit=20, sort_by="relevance":
+    tracking.refresh(UID, queries=["retrieval"], search_fn=lambda q, limit=20, sort_by="relevance":
                      _fake_hits(), code_lookup=lambda h: None)
     monkeypatch.setattr(tracking.ingest, "fetch_and_ingest",
-                        lambda aid, force=False: {"status": "ok", "paper_id": "p9"})
-    res = tracking.add_to_library("2511.00001")
+                        lambda uid, aid, force=False: {"status": "ok", "paper_id": "p9"})
+    # 前端传的是列表里那一行的 id（`base_id@uid[:8]`），不是裸 base_id
+    res = tracking.add_to_library(UID, tracking._track_id(UID, "2511.00001"))
     assert res["status"] == "ok"
-    rows = db.query("SELECT status,paper_id FROM arxiv_tracks WHERE id='2511.00001'")
+    # 追踪行的主键把归属编了进去（`base_id@uid[:8]`），必须用同一套规则拼
+    rows = db.query("SELECT status,paper_id FROM arxiv_tracks WHERE id=? AND user_id=?",
+                    (tracking._track_id(UID, "2511.00001"), UID))
     assert rows[0]["status"] == "added" and rows[0]["paper_id"] == "p9"
 
 
 def test_topics_derived_from_library(lib):
-    assert tracking.topics() == []
+    assert tracking.topics(UID) == []
     _seed_library()
-    groups = tracking.topics()
+    groups = tracking.topics(UID)
     assert groups, "有文献库时应能提炼出追踪主题"
     assert any("retrieval" in t for g in groups for t in g["terms"])
 
@@ -283,7 +312,7 @@ def test_recommend_returns_reasons(lib):
                        for i, (sec, text) in enumerate(chunks)],
             "refs": [],
         }
-        store.save_paper(parsed, "", pid)
+        store.save_paper(UID, parsed, "", pid)
 
     save("p_code", "Gated Attention for Neural Machine Translation",
          "gated attention improves neural machine translation",
@@ -293,7 +322,7 @@ def test_recommend_returns_reasons(lib):
          "attention variants for translation",
          [("Method", "We compare attention variants for translation quality.")])
 
-    res = insights.recommend("p_cur", top_k=5)
+    res = insights.recommend(UID, "p_cur", top_k=5)
     assert res["items"], "库内应有可推荐论文"
     assert all(i["reasons"] for i in res["items"])
     assert "开源代码加权" in res["basis"]

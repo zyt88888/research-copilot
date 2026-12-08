@@ -14,6 +14,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
@@ -31,6 +33,21 @@ from app.services.agent import (
     plan_steps,
     route_task,
 )
+
+# 阶段 B 起 Agent 的每个工具都要求 user_id：本文件纯离线逻辑测试，不需要真实
+# 用户行，用一个固定 id 即可（所有涉及 DB 的函数都在用例里被 monkeypatch）。
+UID = "test-user"
+
+
+@pytest.fixture(autouse=True)
+def _no_db(monkeypatch):
+    """把 `list_papers` 钉成空库。
+
+    `run()` / `plan_steps()` 会调 `_papers_brief` 与 `_task_paper_ids`，两者都
+    走 `list_papers(user_id)`。本文件不建临时库，用空列表隔掉 DB 依赖；
+    需要真实列表的用例在测试体内再 monkeypatch 一次（后设的覆盖先设的）。
+    """
+    monkeypatch.setattr(agent, "list_papers", lambda user_id: [])
 
 
 # ---------- 关键词提取 ----------
@@ -354,8 +371,8 @@ def test_run_tool_answer_question_passes_text(monkeypatch):
         "sources": [{"sid": "S1", "paper_title": "BERT", "page": 5,
                      "section": "3.1 Fine-tuning", "text": LONG_TEXT}],
     }
-    monkeypatch.setattr(agent.rag, "answer", lambda q, pids=None: fake)
-    res = agent._run_tool("answer_question", {"query": "fine-tuning"})
+    monkeypatch.setattr(agent.rag, "answer", lambda uid, q, pids=None: fake)
+    res = agent._run_tool(UID, "answer_question", {"query": "fine-tuning"})
     assert res["sources"][0]["text"] == LONG_TEXT
     assert res["sources"][0]["section"] == "3.1 Fine-tuning"
 
@@ -364,18 +381,19 @@ def test_run_tool_compare_papers_uses_english_keywords(monkeypatch):
     """缺陷3：compare 未指定论文时，用英文技术词检索相关论文，而非取前 3 篇。"""
     captured = {}
 
-    def fake_search(query, ids=None, top_k=6):
+    def fake_search(uid, query, ids=None, top_k=6):
         captured["query"] = query
         return [{"paper_id": "p1", "page": 1, "bbox": None, "section": "s", "text": "t"},
                 {"paper_id": "p2", "page": 2, "bbox": None, "section": "s", "text": "t"},
                 {"paper_id": "p1", "page": 3, "bbox": None, "section": "s", "text": "t"}]
 
     monkeypatch.setattr(agent, "hybrid_search", fake_search)
-    monkeypatch.setattr(agent, "paper_meta", lambda pid: {"id": pid, "title": pid.upper()})
+    monkeypatch.setattr(agent, "paper_meta", lambda uid, pid: {"id": pid, "title": pid.upper()})
     monkeypatch.setattr(agent.rag, "compare",
-                        lambda papers, aspect="": {"answer": "对比概览", "sources": [], "mode": "offline"})
+                        lambda uid, papers, aspect="": {"answer": "对比概览",
+                                                        "sources": [], "mode": "offline"})
 
-    res = agent._run_tool("compare_papers",
+    res = agent._run_tool(UID, "compare_papers",
                           {"aspect": "对比 self-attention 和 cross-attention 的区别"})
     assert captured["query"] == "self-attention cross-attention"
     assert res["papers"] == ["p1", "p2"]  # 去重且最多 3 篇，不取全库前 3
@@ -384,10 +402,11 @@ def test_run_tool_compare_papers_uses_english_keywords(monkeypatch):
 def test_run_tool_compare_papers_needs_two(monkeypatch):
     """只检索到 1 篇时返回明确错误，而不是拿无关论文凑数。"""
     monkeypatch.setattr(agent, "hybrid_search",
-                        lambda q, ids=None, top_k=6: [{"paper_id": "p1", "page": 1,
-                                                       "bbox": None, "section": "s", "text": "t"}])
-    monkeypatch.setattr(agent, "paper_meta", lambda pid: {"id": pid, "title": "P1"})
-    res = agent._run_tool("compare_papers", {"aspect": "self-attention"})
+                        lambda uid, q, ids=None, top_k=6: [{"paper_id": "p1", "page": 1,
+                                                            "bbox": None, "section": "s",
+                                                            "text": "t"}])
+    monkeypatch.setattr(agent, "paper_meta", lambda uid, pid: {"id": pid, "title": "P1"})
+    res = agent._run_tool(UID, "compare_papers", {"aspect": "self-attention"})
     assert "error" in res
 
 
@@ -399,11 +418,12 @@ def test_run_tool_compare_respects_user_paper_ids(monkeypatch):
         raise AssertionError("指定了 paper_ids 时不应再调 hybrid_search")
 
     monkeypatch.setattr(agent, "hybrid_search", boom)
-    monkeypatch.setattr(agent, "paper_meta", lambda pid: {"id": pid, "title": pid.upper()})
+    monkeypatch.setattr(agent, "paper_meta", lambda uid, pid: {"id": pid, "title": pid.upper()})
     monkeypatch.setattr(agent.rag, "compare",
-                        lambda papers, aspect="": {"answer": "对比概览", "sources": [], "mode": "offline"})
+                        lambda uid, papers, aspect="": {"answer": "对比概览",
+                                                        "sources": [], "mode": "offline"})
 
-    res = agent._run_tool("compare_papers",
+    res = agent._run_tool(UID, "compare_papers",
                           {"paper_ids": ["pA", "pB"], "aspect": "核心方法"})
     assert res["papers"] == ["pA", "pB"]
 
@@ -446,9 +466,9 @@ def test_summary_drops_boilerplate_conclusion():
 def test_task_paper_ids_from_title(monkeypatch):
     """任务里点名论文时，必须解析成 paper_id 以限定检索范围。"""
     monkeypatch.setattr(agent, "list_papers",
-                        lambda: [{"id": "p1", "title": "Attention Is All You Need"}])
-    assert agent._task_paper_ids("总结《Attention Is All You Need》的创新点") == ["p1"]
-    assert agent._task_paper_ids("总结一下 Transformer") == []
+                        lambda user_id: [{"id": "p1", "title": "Attention Is All You Need"}])
+    assert agent._task_paper_ids(UID, "总结《Attention Is All You Need》的创新点") == ["p1"]
+    assert agent._task_paper_ids(UID, "总结一下 Transformer") == []
 
 
 def test_plan_future_work_route():
@@ -468,7 +488,7 @@ def _stub_run(monkeypatch, plan=None):
         monkeypatch.setattr(agent, "_offline_plan", lambda task: plan)
     monkeypatch.setattr(agent, "_offline_summary", lambda task, obs: "FINAL_ANSWER")
 
-    def fake_tool(tool, args):
+    def fake_tool(uid, tool, args):
         calls.append((tool, dict(args)))
         return {"tool": tool, "answer": "", "sources": [], "papers": []}
 
@@ -479,7 +499,7 @@ def _stub_run(monkeypatch, plan=None):
 def test_run_offline_event_sequence(monkeypatch):
     """事件序列必须是 start→plan→(step_start/tool_result)*→token→final，且不执行 final 工具。"""
     calls = _stub_run(monkeypatch)
-    events = list(agent.run("对比 self-attention 和 cross-attention 的区别"))
+    events = list(agent.run(UID, "对比 self-attention 和 cross-attention 的区别"))
     types = [e["type"] for e in events]
     assert types[0] == "start"
     assert types[1] == "plan"
@@ -499,7 +519,7 @@ def test_run_offline_answer_question_defaults_query(monkeypatch):
     """answer_question 未显式给 query 时，必须回退为原始任务文本。"""
     calls = _stub_run(monkeypatch)
     task = "Transformer 的核心创新是什么"
-    list(agent.run(task))
+    list(agent.run(UID, task))
     aq = [args for tool, args in calls if tool == "answer_question"]
     assert aq and aq[0]["query"] == task
 
@@ -507,7 +527,7 @@ def test_run_offline_answer_question_defaults_query(monkeypatch):
 def test_run_offline_compare_without_user_papers(monkeypatch):
     """用户未选论文时，compare_papers 不得被塞入全库论文，交给工具内部检索。"""
     calls = _stub_run(monkeypatch)
-    list(agent.run("对比 self-attention 和 cross-attention 的区别"))
+    list(agent.run(UID, "对比 self-attention 和 cross-attention 的区别"))
     cmp_args = [args for tool, args in calls if tool == "compare_papers"]
     assert cmp_args, "对比任务必须调用 compare_papers"
     assert "paper_ids" not in cmp_args[0]
@@ -516,7 +536,7 @@ def test_run_offline_compare_without_user_papers(monkeypatch):
 def test_run_offline_respects_user_paper_ids(monkeypatch):
     """用户已选论文时，compare_papers 与 answer_question 都必须限定在该范围。"""
     calls = _stub_run(monkeypatch)
-    list(agent.run("对比 self-attention 和 cross-attention 的区别",
+    list(agent.run(UID, "对比 self-attention 和 cross-attention 的区别",
                    paper_ids=["pA", "pB"]))
     for tool, args in calls:
         if tool in ("compare_papers", "answer_question"):
@@ -531,7 +551,7 @@ def test_run_offline_skips_duplicate_tool_calls(monkeypatch):
         {"title": "总结", "tool": "final"},
     ]
     calls = _stub_run(monkeypatch, plan=plan)
-    events = list(agent.run("attention"))
+    events = list(agent.run(UID, "attention"))
     assert [tool for tool, _ in calls] == ["search_library"]
     # 重复步骤不产生 step_start/tool_result，但仍以 token/final 收尾
     assert sum(1 for e in events if e["type"] == "tool_result") == 1
@@ -550,8 +570,8 @@ def test_route_task_selects_specialist_by_keywords():
 def test_plan_steps_reports_specialist_and_filters_tools(monkeypatch):
     """plan_steps 必须返回 specialist，且计划只包含该专家允许的工具。"""
     monkeypatch.setattr(agent.llm, "is_available", lambda: False)
-    monkeypatch.setattr(agent, "_papers_brief", lambda: [])
-    out = plan_steps("用 python 统计论文数量并画图")
+    monkeypatch.setattr(agent, "_papers_brief", lambda user_id: [])
+    out = plan_steps(UID, "用 python 统计论文数量并画图")
     assert out["specialist"]["name"] == "code"
     allowed = set(SPECIALISTS["code"]["tools"]) | {"final"}
     assert all((s.get("tool") or "search_library") in allowed for s in out["steps"])
@@ -561,8 +581,8 @@ def test_plan_steps_reports_specialist_and_filters_tools(monkeypatch):
 
 def test_run_emits_specialist_in_start_and_plan(monkeypatch):
     _stub_run(monkeypatch)
-    monkeypatch.setattr(agent, "_papers_brief", lambda: [])
-    events = list(agent.run("用 python 统计论文数量并画图"))
+    monkeypatch.setattr(agent, "_papers_brief", lambda user_id: [])
+    events = list(agent.run(UID, "用 python 统计论文数量并画图"))
     assert events[0]["specialist"]["name"] == "code"
     plan_ev = next(e for e in events if e["type"] == "plan")
     assert plan_ev["specialist"]["label"]

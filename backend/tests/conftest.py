@@ -21,6 +21,13 @@ os.environ["DATA_DIR"] = str(_TMP)
 os.environ["DB_PATH"] = str(_TMP / "app.db")
 os.environ["EMBEDDING_PROVIDER"] = "hash"
 os.environ.setdefault("LLM_API_KEY", "")
+# 阶段 B：SMTP 配上一组假参数，让 verify.email_configured() 为真，注册链路才能
+# 走到「发信」这一步（实际发送被 tests 里的 fixture 替换成内存收集，不出网）。
+os.environ.setdefault("SMTP_HOST", "smtp.test.local")
+os.environ.setdefault("SMTP_PORT", "465")
+os.environ.setdefault("SMTP_USER", "noreply@test.local")
+os.environ.setdefault("SMTP_PASSWORD", "test-auth-code")
+os.environ.setdefault("SMTP_FROM_ADDR", "noreply@test.local")
 
 
 def _pg_test_url(url: str) -> str:
@@ -68,7 +75,8 @@ def _ensure_pg_test_db() -> None:
 _ensure_pg_test_db()
 
 
-_PG_TABLES = ("jobs", "translations", "refs", "chunks", "papers", "runs",
+_PG_TABLES = ("sessions", "verification_codes", "login_attempts", "users",
+              "jobs", "translations", "refs", "chunks", "papers", "runs",
               "graph_cache", "arxiv_tracks", "feedback", "track_runs", "scheduler_lease")
 
 
@@ -97,3 +105,67 @@ def _clean_pg_tables():
         conn.raw.execute(
             "TRUNCATE TABLE " + ", ".join(_PG_TABLES) + " RESTART IDENTITY CASCADE")
     yield
+
+
+# ---------------------------------------------------------------------------
+# 阶段 B 测试基建：每个测试都得先有「一个用户」，否则拿不到任何业务数据。
+# 刻意不用「测试期跳过鉴权」的开关——那会让越权测试失去意义（提示词硬约束 1）。
+# ---------------------------------------------------------------------------
+_TEST_PASSWORD = "abc12345"
+
+
+def new_user(account: str = "tester@test.local", role: str = "student",
+             password: str = _TEST_PASSWORD, **kwargs) -> dict:
+    """在当前测试库里建一个真实用户，返回用户行（含 id）。"""
+    from app import auth
+    return auth.create_user(account, password, role=role, **kwargs)
+
+
+def login_as(user: dict, app=None):
+    """返回已带会话 cookie 的 TestClient（真写 sessions 表，真种 cookie）。"""
+    from fastapi.testclient import TestClient
+    from app import auth
+
+    if app is None:
+        from app.main import app as _app
+        app = _app
+    token = auth.create_session(user["id"])
+    client = TestClient(app)
+    client.cookies.set("rc_session", token)
+    return client
+
+
+def login_new(app=None, **kwargs):
+    """建用户 + 登录，一步到位。返回 (client, user)。"""
+    user = new_user(**kwargs)
+    return login_as(user, app), user
+
+
+@pytest.fixture()
+def user():
+    """默认测试用户；不切库的测试直接用。"""
+    return new_user()
+
+
+@pytest.fixture()
+def client(user):
+    """已登录客户端。"""
+    return login_as(user)
+
+
+@pytest.fixture()
+def captured_codes(monkeypatch):
+    """把 mailer.send_code 换成内存收集，返回 {邮箱: 验证码}。
+
+    不发真邮件，但**走完整的 verify.issue → 校验 → 消费链路**：这样冷却、
+    过期、错 5 次作废这些规则都是被真实执行的，不是被 mock 掉的。
+    """
+    from app.services import mailer
+
+    store: dict[str, str] = {}
+
+    def fake_send(account: str, code: str, purpose: str = "register") -> None:
+        store[account] = code
+
+    monkeypatch.setattr(mailer, "send_code", fake_send)
+    return store

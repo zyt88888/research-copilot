@@ -11,13 +11,11 @@ import sys
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from app import db, settings  # noqa: E402
-from app.main import app  # noqa: E402
 from app.services import classify, store  # noqa: E402
 
 # 列表接口只允许出现这些字段（见 store._LIST_FIELDS 与 has_translation）
@@ -25,25 +23,43 @@ LIST_KEYS = {"id", "title", "category", "year", "num_pages", "status",
              "created_at", "is_scanned", "has_translation"}
 
 
+# 当前用例的用户 id（由 stageadb 夹具建好）
+UID = ""
+
+
 @pytest.fixture()
 def stageadb(tmp_path, monkeypatch):
+    """临时库 + 一个真实用户；后续所有写入都带这个 uid。"""
+    from conftest import new_user
+
     data = tmp_path / "data"
     (data / "uploads").mkdir(parents=True)
     monkeypatch.setattr(db, "DB_PATH", str(data / "app.db"))
     monkeypatch.setattr(settings, "DATA_DIR", data)
+    monkeypatch.setattr(settings, "USERS_DIR", data / "users")
     db.init_db()
     store.reset_list_cache()
-    store._cache.clear()
+    global UID
+    UID = new_user()["id"]
+    store.forget_user(UID)
     return data
+
+
+@pytest.fixture()
+def client(stageadb):
+    """已登录的客户端（真会话、真 cookie）。"""
+    from conftest import login_as
+
+    return login_as({"id": UID})
 
 
 def _insert(pid: str, title: str, category: str = "other",
             num_pages: int = 1, created: str = "2026-12-08T00:00:00",
             abstract: str = "") -> None:
     db.execute(
-        "INSERT INTO papers (id,title,authors,year,venue,abstract,num_pages,"
-        "content_hash,category,created_at,status) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (pid, title, json.dumps(["A"]), 2026, "Test", abstract, num_pages,
+        "INSERT INTO papers (id,user_id,title,authors,year,venue,abstract,num_pages,"
+        "content_hash,category,created_at,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (pid, UID, title, json.dumps(["A"]), 2026, "Test", abstract, num_pages,
          f"h_{pid}", category, created, "ready"))
 
 
@@ -53,15 +69,15 @@ def _chunks(pid: str, pages: int) -> None:
         rows.append((f"{pid}:c{page}", pid, page, "[]", "Intro", 0,
                      "paragraph", f"page {page} text", page))
     with db.get_conn() as conn:        conn.executemany(
-            "INSERT INTO chunks (id,paper_id,page,bbox,section,level,kind,text,seq) "
-            "VALUES (?,?,?,?,?,?,?,?,?)", rows)
+            "INSERT INTO chunks (id,user_id,paper_id,page,bbox,section,level,"
+            "kind,text,seq) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            [(c[0], UID, *c[1:]) for c in rows])
 
 
 # ---------------------------------------------------------------- 列表契约
-def test_list_returns_slim_fields_only(stageadb):
+def test_list_returns_slim_fields_only(stageadb, client):
     _insert("p1", "Attention Is All You Need", "nlp", num_pages=15)
     _insert("p2", "Swin Transformer", "cv", num_pages=20)
-    client = TestClient(app)
     body = client.get("/api/papers").json()
 
     assert body["total"] == 2
@@ -75,12 +91,10 @@ def test_list_returns_slim_fields_only(stageadb):
     assert isinstance(row["is_scanned"], bool)
 
 
-def test_list_pagination_and_category_filter(stageadb):
+def test_list_pagination_and_category_filter(stageadb, client):
     for i in range(5):
         _insert(f"p{i}", f"论文 {i}", "nlp" if i < 3 else "cv",
                 created=f"2026-12-0{i + 1}T00:00:00")
-    client = TestClient(app)
-
     first = client.get("/api/papers?limit=2").json()
     assert len(first["papers"]) == 2 and first["next_cursor"] == "2"
     second = client.get(f"/api/papers?limit=2&cursor={first['next_cursor']}").json()
@@ -98,18 +112,18 @@ def test_list_pagination_and_category_filter(stageadb):
     assert [p["id"] for p in hit["papers"]] == ["p3"]
 
 
-def test_list_limit_is_capped(stageadb):
+def test_list_limit_is_capped(stageadb, client):
     for i in range(3):
         _insert(f"p{i}", f"t{i}")
-    body = TestClient(app).get("/api/papers?limit=999").json()
+    body = client.get("/api/papers?limit=999").json()
     assert body["limit"] == 100
 
 
 # ---------------------------------------------------------------- 展开与分片
-def test_summary_endpoint_returns_expand_fields(stageadb):
+def test_summary_endpoint_returns_expand_fields(stageadb, client):
     _insert("p1", "BERT", "nlp", num_pages=12,
             abstract="x" * 500)
-    r = TestClient(app).get("/api/papers/p1/summary")
+    r = client.get("/api/papers/p1/summary")
     assert r.status_code == 200
     body = r.json()
     assert body["title"] == "BERT"
@@ -117,13 +131,12 @@ def test_summary_endpoint_returns_expand_fields(stageadb):
     assert body["abstract_short"] == "x" * 200
     assert body["cover_url"] == "/api/thumbnails/p1"
     assert body["category"] == "nlp" and body["category_source"] == "rule"
-    assert 404 == TestClient(app).get("/api/papers/nope/summary").status_code
+    assert 404 == client.get("/api/papers/nope/summary").status_code
 
 
-def test_chunks_are_paged_by_page_range(stageadb):
+def test_chunks_are_paged_by_page_range(stageadb, client):
     _insert("p1", "长文", num_pages=45)
     _chunks("p1", 45)
-    client = TestClient(app)
 
     first = client.get("/api/papers/p1/chunks").json()
     assert first["from_page"] == 1 and first["to_page"] == 20
@@ -159,8 +172,8 @@ def test_rule_classify_is_deterministic_and_explainable():
 
 def test_manual_category_is_never_overwritten(stageadb):
     _insert("p1", "Attention Is All You Need", "nlp")
-    assert classify.set_manual("p1", "other")
-    res = classify.classify_paper("p1")
+    assert classify.set_manual(UID, "p1", "other")
+    res = classify.classify_paper(UID, "p1")
     assert res["category"] == "nlp"          # 算出来是 nlp
     assert res["applied"] is False           # 但不写库
     row = db.query("SELECT category, category_source FROM papers WHERE id=?",
@@ -168,13 +181,12 @@ def test_manual_category_is_never_overwritten(stageadb):
     assert row["category"] == "other" and row["category_source"] == "manual"
 
     # --force 才允许覆盖
-    forced = classify.classify_paper("p1", force=True)
+    forced = classify.classify_paper(UID, "p1", force=True)
     assert forced["applied"] is True
 
 
-def test_patch_category_endpoint(stageadb):
+def test_patch_category_endpoint(stageadb, client):
     _insert("p1", "某论文", "other")
-    client = TestClient(app)
 
     bad = client.patch("/api/papers/p1/category", json={"category": "量子计算"})
     assert bad.status_code == 400

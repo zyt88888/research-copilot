@@ -28,6 +28,8 @@ data/backup/
 data/cache/
 data/app.db-wal
 data/app.db-shm
+# 阶段 B：按用户分家的文件目录（uploads / thumbnails / figures / artifacts）
+data/users/
 data/code_artifacts/
 data/figures/
 data/thumbnails/

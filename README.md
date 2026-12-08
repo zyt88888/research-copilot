@@ -139,6 +139,18 @@ Windows 可直接双击 `启动.bat` 与 `启动前端.bat`。
 | `TRACKING_INTERVAL_HOURS` | 追踪刷新周期（小时） | `6` |
 | `TRACKING_LIMIT_PER_QUERY` | 每条主题查询抓取条数 | `12` |
 | `TRACKING_MAX_ITEMS` | 单次刷新最多保留候选数 | `40` |
+| `SESSION_TTL_DAYS` | 登录会话有效期（天） | `7` |
+| `GUEST_TTL_HOURS` | 游客数据保留时长（小时） | `24` |
+| `SESSION_COOKIE` | 会话 cookie 名 | `rc_session` |
+| `COOKIE_SECURE` | 置 `1` 时 cookie 只走 HTTPS（**生产必须开**） | `0` |
+| `CORS_ORIGINS` | 允许的前端来源，逗号分隔；同时用于 POST 的 Origin 校验 | `http://localhost:3000` |
+| `SMTP_HOST` / `SMTP_PORT` | 发验证码的 SMTP（465 走 SSL，587 走 STARTTLS） | 空 / `465` |
+| `SMTP_USER` / `SMTP_PASSWORD` | 发信账号 / **邮箱授权码**（不是登录密码） | 空 |
+| `SMTP_FROM_NAME` / `SMTP_FROM_ADDR` | 发件人显示名 / 地址 | `科研小助手` / 同 `SMTP_USER` |
+| `SMTP_TIMEOUT` | 发信超时（秒） | `10` |
+| `SMS_PROVIDER` | `aliyun` / `tencent`；空则手机号通道置灰 | 空 |
+| `SMS_SIGN_NAME` / `SMS_TEMPLATE_CODE` | 短信签名 / 模板号（需备案） | 空 |
+| `SMS_ACCESS_KEY_ID` / `SMS_ACCESS_KEY_SECRET` | 云厂商子账号密钥 | 空 |
 
 Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/app/data/app.db` 覆盖进容器，避免读到宿主机的绝对路径。
 
@@ -378,7 +390,7 @@ PDF 路径按「原路径 → DATA_DIR 相对 → uploads 多模式回退」解�
 
 ```bash
 cd backend
-python -m pytest -q                                   # SQLite：135 passed
+python -m pytest -q                                   # SQLite：135 passed（阶段 3 结束时）
 DATABASE_URL=postgresql://research:research@localhost:5432/research \
   python -m pytest -q                               # PG：135 passed
 python scripts/bench_stage3.py                       # SQLite 预算报告
@@ -430,7 +442,7 @@ npm run build                                        # 11 个页面构建通过
 
 ```bash
 cd backend
-python -m pytest -q                                   # SQLite：140 passed
+python -m pytest -q                                   # SQLite：140 passed（阶段 4 结束时）
 DATABASE_URL=postgresql://research:research@localhost:5432/research \
   python -m pytest -q                               # PG：140 passed
 python tests/load/run_load.py --mode new --users 50 --duration 300 --port 8010
@@ -476,7 +488,7 @@ ViT 标题里 `transformers` 与 `image recognition` 各命中一次，等权时
 
 ```bash
 cd backend
-python -m pytest -q                                   # 149 passed
+python -m pytest -q                                   # 149 passed（阶段 A 结束时）
 python scripts/backfill_categories.py                 # 预演（不写库）
 python scripts/backfill_categories.py --apply         # 落库
 # 浏览器：起服务 → 36 条用例 → 收服务
@@ -485,6 +497,123 @@ powershell -ExecutionPolicy Bypass -File scripts/uitest.ps1
 
 浏览器侧 `web/tests/library.spec.ts` 锁住四条可测量行为：首屏列表响应 <30KB 且零封面请求、
 展开才出现 1 个封面 + 1 个 summary 请求、accordion 同时只开一行、375px 展开后无横向溢出。
+
+## 6.11 阶段 B：用户体系与数据隔离
+
+这一阶段解决的是「谁能看到哪些论文」。改造前整套系统是单租户的：`papers` 没有
+归属，检索索引是全局单例，图片按文件名直接出，`jobs` 无主——任何拿到 id 的人
+都能读到别人的文献。现在隔离落在后端，前端不承担任何安全职责。
+
+### 账号模型
+
+四张表：`users` / `sessions` / `login_attempts` / `verification_codes`；
+9 张业务表（papers / chunks / refs / translations / runs / jobs / arxiv_tracks /
+track_runs / graph_cache）全部加 `user_id` + 复合索引。
+
+| 项目 | 做法 | 为什么 |
+|---|---|---|
+| 密码哈希 | argon2id，`time_cost=2 / memory_cost=64MB / parallelism=2` | 提示词 5 节的下限；实测单次 40–60ms，`/api/auth/login` P95 不破 500ms 预算 |
+| 会话 | 32 字节 `secrets.token_urlsafe`，**库里只存 `sha256(token)`** | 库被拖走也换不出可用 cookie |
+| cookie | `httpOnly` + `SameSite=Lax` + `Secure`（`COOKIE_SECURE=1`） | 前端 JS 读不到 token，XSS 拿不走会话 |
+| 登录失败 | 连续 6 次锁 15 分钟（账号 + IP 双 key，`login_attempts` 表） | 不引 Redis，单机与多 worker 都能用 |
+| 防探测 | 账号不存在也走一遍哈希；失败文案统一「账号或密码错误」 | 否则登录接口就是账号枚举器 |
+| CSRF | 非安全方法（POST/PUT/PATCH/DELETE）校验 Origin/Referer，不符 403 | 挂在 `get_current_user` 同一个依赖里，不做中间件，避免新接口漏挂 |
+| 注册查重 | `POST /api/auth/register` 409；并发注册由唯一约束兜底 | 4.11 第 8 条 |
+
+**密码规则**（后端强制，前端只做实时三点提示）：
+`^[A-Za-z0-9!.,?]{8,32}$` + 「字母 / 数字 / 符号」至少两类 + 不在弱密码表。
+`abc12345` 通过，`12345678` / `abc123@x` / `ab1!` / `password` 全部拒绝。
+
+> **一处规则冲突，按验收走**：提示词 4.4 把 `abc12345` 举为弱密码，而 4.11 第 6 条
+> 又要求它能通过。这里以验收样例为准——弱密码表**刻意不含** `abc12345`，
+> `backend/tests/test_auth_password.py::test_weak_password_list_does_not_contain_accepted_sample`
+> 锁住这一点，避免以后有人「顺手」加回去把验收打穿。
+
+### 游客策略
+
+`POST /api/auth/guest` 建 `guest_` 前缀账号，24 小时后到期。数据是**真删**，
+不是打标记（`services/purge.py`）：业务表 10 张逐表 DELETE → 会话 → 用户行 →
+`data/users/{uid}` 整个目录 rmtree → 进程内索引缓存 `forget_user`。
+三个触发点：游客主动登出、应用启动扫一次、每 10 分钟后台线程兜底
+（用户直接关浏览器不发登出请求时靠这个）。会话本身也带 `expires_at` 校验，
+所以扫描前超时游客也已经进不来了。
+
+### 越权防护清单（对应 4.9 的 14 个泄漏点）
+
+| # | 泄漏点 | 处置 |
+|---:|---|---|
+| 1 | `list_papers` 全表 | 所有列表 SQL 首条件 `WHERE user_id=?` |
+| 2 | `paper_meta / chunks_of / refs_of / delete_paper` 只按 paper_id | 全部加 `user_id` 参数，双条件查询；接口层先 `paper_meta(user, id, columns="id")` 校验，非本人一律 404 |
+| 3 | `delete_all_papers` 全表删 | `DELETE ... WHERE user_id=?`；`batch-delete` 混入别人 id 时只删自己的 |
+| 4 | `_load_index()` 全局向量缓存 | 缓存按 put/get 分槽 `_caches[user_id]`，装载 SQL 带 `WHERE user_id=?`；PG 稠密分支 SQL 也带 `AND user_id=%s` |
+| 5 | `_sec_cache` | 同上，`_sec_caches[user_id]` |
+| 6 | `graph_cache` 全局版本号 | 版本号保持全局单调，但「当前版本」按 `MAX(version) WHERE user_id=?` 取；不重建复合主键 |
+| 7 | `/{id}/pdf` | 归属校验 + 路径探测只认 `data/users/{uid}/uploads/`（老 `data/uploads/` 仅在本人的行存在时只读回源） |
+| 8 | 图片接口静态文件名 | `/api/figures/img/{name}`、`/api/thumbnails/img/{name}` 只在该用户目录里找；文件名白名单防穿越 |
+| 9 | `data/uploads/` 全局目录 | 落盘改 `data/users/{uid}/{uploads,thumbnails,figures,artifacts}` |
+| 10 | `jobs` 无主 | `jobs.get_owned(user, id)` 对外唯一入口；SSE 建流前先校验 |
+| 11 | `arxiv_tracks` + 定时任务 | 表加 `user_id`，主键编入归属 `base_id@uid[:8]`；定时循环按 `_active_user_ids()` 逐个刷 |
+| 12 | `runs` | 列表/详情/删除/清空全部带 `user_id` |
+| 13 | `refs.matched_paper_id` 跨用户指向 | 该列目前无人写入；一旦要写，必须同时带 `user_id` 条件（代码注释已标注） |
+| 14 | `feedback.user_id` 由前端传 | 改为从会话取，前端传的 `user_id` 一律忽略 |
+
+另外补了两处同类问题：`/api/copilot/csv` 的 `path` 分支原来可读任意本地文件，
+现限制在 `DATA_DIR` 内；`/api/code/artifact/{name}` 的产物目录从全局
+`data/code_artifacts` 改到 `data/users/{uid}/artifacts`（文件名带随机 token
+「猜不到」不等于隔离）。
+
+### 双后端一致性
+
+数据层同时支持 SQLite 与 PostgreSQL + pgvector，两处方言差异单独收口：
+
+- 占位符：SQLite `?` → PG `%s`（`db._pg_translate`）；
+- 布尔列：SQLite `1/0` → PG `TRUE/FALSE`。写库统一走 `db.as_bool()`，
+  拼 SQL 走 `db.bool_sql()`——直接写 `is_guest=1` 在 PG 会报
+  `operator does not exist: boolean = integer`，游客清理会静默失效。
+
+### 验收输出
+
+```bash
+cd backend
+python -m pytest -q                                   # SQLite: 365 passed, 22 skipped
+# 双后端都跑：
+DATABASE_URL=postgresql://research:research@localhost:5432/research \
+  python -m pytest -q                                 # PostgreSQL: 365 passed, 22 skipped
+python scripts/migrate_add_users.py --dry-run          # 预演
+python scripts/migrate_add_users.py                    # 落库
+```
+
+演示库（23 篇）存量归属实测：
+
+```
+待归属行数：papers 23 / chunks 8527 / refs 1139 / translations 1177
+          runs 51 / jobs 0 / arxiv_tracks 67 / graph_cache 1 / feedback 0   合计 10985
+已创建系统账号 legacy@local（is_active=false，不可登录）
+已把 10985 行挂到 legacy@local（86d17d11776277595a8c781ba3e37bc8）
+剩余未归属：0
+```
+
+再跑一次输出「待归属行数」全 0，确认幂等。`legacy@local` 的 `password_hash` 是
+`!disabled` 哨兵，密码校验恒失败——它的作用是「别让老数据变成孤儿」，不是给人登录的。
+要把存量挂到真实账号上：`python scripts/migrate_add_users.py --owner you@example.com`。
+
+越权用例（`backend/tests/test_authz.py`）从 OpenAPI 路径表**实时**取全部 77 个接口，
+非公开的逐个断言「无 cookie 401 / 伪造 cookie 401」，再用两个用户跑 18 条论文类 +
+13 条任务类越权矩阵，全部要求 404。以后新增接口忘了挂鉴权，这个测试会直接红。
+
+`22 skipped` 是显式声明的公开接口（健康检查、登录注册、验证码、登出等）——
+白名单写在测试文件里，想公开必须改这里并写清理由。
+
+### 尚未完成
+
+- **真实邮箱收码（4.11 第 10 条）**：需要一组真实 SMTP 授权码才能跑通端到端。
+  代码路径、纯文本 + HTML 双版邮件、发信失败的错误映射都已就绪并有单测覆盖，
+  但没有凭据就无法给出「真的收到邮件」的截图，这里如实标注为未完成。
+- **短信通道**：需企业资质，个人主体无法完成模板报备。未配置时
+  `GET /api/auth/channels` 返回 `sms:false`，前端手机号选项置灰，后端 400 明确报错。
+- **阶段 C（前端登录体验）**：`/login` 分栏页、`middleware.ts` 守卫、
+  `web/lib/http.ts` 的 401 拦截、用户菜单与游客提示条尚未开始。
+  当前后端已就绪，前端仍按旧方式直接调用接口，会在无 cookie 时收到 401。
 
 ## 7. 演示
 
@@ -520,6 +649,10 @@ powershell -ExecutionPolicy Bypass -File scripts/uitest.ps1
 - 图表理解依赖解析期抽取的 figure/caption 块与图注编号；无编号图注的论文按出现顺序近似定位。
 - Agent 评测集 10 条为自建小集，不等同公开 benchmark。
 - 解析器对极少数双栏 PDF 会出现单词粘连（如 `otherstrategies`），可在阅读页手动核对原文。
+- **短信注册需企业资质**：阿里云/腾讯云短信的签名与模板都要求企业主体报备，个人主体无法完成，
+  因此手机号通道默认置灰（`GET /api/auth/channels` 返回 `sms:false`）。当前只支持邮箱验证码。
+- **前端尚未接入账号体系**：后端接口已就绪（含 `/api/auth/*` 与全接口鉴权），
+  `/login` 页面、路由守卫与 401 拦截属于阶段 C，未在本阶段交付。
 
 ---
 

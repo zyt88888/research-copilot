@@ -36,17 +36,27 @@ EXPECTED_STAGES = (
 )
 
 
+# 当前用例的测试用户 id（由 stage3db 夹具建好）
+UID = ""
+
+
 @pytest.fixture()
 def stage3db(tmp_path, monkeypatch):
-    """SQLite 指到临时库；PG 模式下由 conftest 的 research_test 隔离。"""
+    """SQLite 指到临时库 + 一个真实用户；PG 模式下由 conftest 的 research_test 隔离。"""
+    from conftest import new_user
+
     data = tmp_path / "data"
     (data / "uploads").mkdir(parents=True)
     monkeypatch.setattr(db, "DB_PATH", str(data / "app.db"))
     monkeypatch.setattr(settings, "DATA_DIR", data)
+    monkeypatch.setattr(settings, "USERS_DIR", data / "users")
     monkeypatch.setattr(jobs_svc, "DATA_DIR", data)
     monkeypatch.setattr(jobs_svc, "UPLOAD_DIR", data / "uploads")
     monkeypatch.setattr(health_api, "DATA_DIR", data)
     db.init_db()
+    global UID
+    UID = new_user(account="stage3@test.local")["id"]
+    store.forget_user(UID)
     return data
 
 
@@ -83,29 +93,29 @@ def sql_counter(monkeypatch):
 
 def _insert_paper(pid: str = "p-stage3", *, with_translation: bool = False) -> None:
     db.execute(
-        "INSERT INTO papers (id,title,authors,year,venue,arxiv_id,filename,num_pages,"
-        "created_at,status) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (pid, "Stage3 Paper", json.dumps(["A"]), 2026, "Test", None,
+        "INSERT INTO papers (id,user_id,title,authors,year,venue,arxiv_id,filename,"
+        "num_pages,created_at,status) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (pid, UID, "Stage3 Paper", json.dumps(["A"]), 2026, "Test", None,
          f"{pid}.pdf", 1, "2026-12-06T00:00:00", "ready"))
     if with_translation:
         db.execute(
-            "INSERT INTO translations (paper_id,chunk_id,lang,text,created_at) "
-            "VALUES (?,?,?,?,?)",
-            (pid, f"{pid}:c1", "zh",
+            "INSERT INTO translations (user_id,paper_id,chunk_id,lang,text,created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (UID, pid, f"{pid}:c1", "zh",
              "这是中文译文，用于验证单条 SQL 里的 EXISTS 子查询", "2026-12-06T00:00:00"))
 
 
 def _insert_counts(pid: str = "p-stage3") -> None:
-    db.execute("INSERT INTO chunks (id,paper_id,kind,text,seq) VALUES (?,?,?,?,?)",
-               (f"{pid}:c0", pid, "paragraph", "a sufficiently long chunk text", 0))
-    db.execute("INSERT INTO chunks (id,paper_id,kind,text,seq) VALUES (?,?,?,?,?)",
-               (f"{pid}:c1", pid, "ocr", "a sufficiently long ocr chunk text", 1))
-    db.execute("INSERT INTO refs (paper_id,raw,title) VALUES (?,?,?)",
-               (pid, "Ref raw", "Ref title"))
+    db.execute("INSERT INTO chunks (id,paper_id,user_id,kind,text,seq) VALUES (?,?,?,?,?,?)",
+               (f"{pid}:c0", pid, UID, "paragraph", "a sufficiently long chunk text", 0))
+    db.execute("INSERT INTO chunks (id,paper_id,user_id,kind,text,seq) VALUES (?,?,?,?,?,?)",
+               (f"{pid}:c1", pid, UID, "ocr", "a sufficiently long ocr chunk text", 1))
+    db.execute("INSERT INTO refs (user_id,paper_id,raw,title) VALUES (?,?,?,?)",
+               (UID, pid, "Ref raw", "Ref title"))
     db.execute(
-        "INSERT INTO translations (paper_id,chunk_id,lang,text,created_at) "
-        "VALUES (?,?,?,?,?)",
-        (pid, f"{pid}:c1", "zh", "中文译文", "2026-12-06T00:00:00"))
+        "INSERT INTO translations (user_id,paper_id,chunk_id,lang,text,created_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (UID, pid, f"{pid}:c1", "zh", "中文译文", "2026-12-06T00:00:00"))
 
 
 def _parsed(pid: str) -> dict:
@@ -160,7 +170,7 @@ def test_eta_uses_real_page_rate_and_never_fakes():
 
 
 def test_public_view_exposes_stage_and_eta_fields(stage3db):
-    jid = jobs_svc.create("a.pdf", str(stage3db / "uploads" / "a.pdf"), "p1")
+    jid = jobs_svc.create(UID, "a.pdf", str(stage3db / "uploads" / "a.pdf"), "p1")
     jobs_svc.update(jid, status="running", stage="parsing:tables", progress=60,
                     pages_done=6, pages_total=10)
     old = (datetime.now(timezone.utc) - timedelta(seconds=20)).isoformat(timespec="seconds")
@@ -184,7 +194,7 @@ def test_library_stats_is_single_sql_and_no_python_loop(stage3db, monkeypatch, s
 
     monkeypatch.setattr(store, "_load_index", boom)
     monkeypatch.setattr(store, "chunks_of", boom)
-    s = store.library_stats()
+    s = store.library_stats(UID)
     assert sql_counter["n"] == 1
     assert s == {"papers": 1, "chunks": 2, "refs": 1, "translations": 1,
                  "vectors": 0, "ocr_chunks": 1, "ready_papers": 1}
@@ -193,7 +203,7 @@ def test_library_stats_is_single_sql_and_no_python_loop(stage3db, monkeypatch, s
 def test_stats_endpoint_keeps_response_compatible(stage3db, sql_counter):
     _insert_paper()
     _insert_counts()
-    r = papers_api.stats()
+    r = papers_api.stats(user={"id": UID})
     assert r["papers"] == 1 and r["chunks"] == 2
     assert r["index"]["dim"] == settings.EMBEDDING_DIM
     assert r["refs"] == 1 and r["translations"] == 1
@@ -202,7 +212,7 @@ def test_stats_endpoint_keeps_response_compatible(stage3db, sql_counter):
 
 def test_list_papers_is_single_sql_and_detects_translation(stage3db, sql_counter):
     _insert_paper("p-list", with_translation=True)
-    rows = store.list_papers()
+    rows = store.list_papers(UID)
     assert sql_counter["n"] == 1
     assert len(rows) == 1
     assert rows[0]["has_translation"] is True
@@ -211,7 +221,7 @@ def test_list_papers_is_single_sql_and_detects_translation(stage3db, sql_counter
 
 def test_paper_meta_reads_only_necessary_columns(stage3db, sql_counter):
     _insert_paper("p-detail")
-    meta = store.paper_meta("p-detail", columns=store._DETAIL_COLUMNS)
+    meta = store.paper_meta(UID, "p-detail", columns=store._DETAIL_COLUMNS)
     assert sql_counter["n"] == 1
     assert meta and meta["title"] == "Stage3 Paper"
     assert "path" not in meta and "content_hash" not in meta and "minhash" not in meta
@@ -222,11 +232,12 @@ def test_save_paper_reports_real_embedding_and_indexing_phases(stage3db, monkeyp
     monkeypatch.setattr(
         store, "embed_texts",
         lambda texts: np.zeros((len(texts), store.EMBEDDING_DIM), np.float32))
-    monkeypatch.setattr(store, "bump_version", lambda: None)
-    monkeypatch.setattr(store, "bump_graph_version", lambda: None)
+    monkeypatch.setattr(store, "bump_version", lambda *a, **k: None)
+    # bump_graph_version 现在带 user_id 参数，假实现必须吃下位置参
+    monkeypatch.setattr(store, "bump_graph_version", lambda *a, **k: None)
 
     seen: list[str] = []
-    pid = store.save_paper(_parsed("p-phase"),
+    pid = store.save_paper(UID, _parsed("p-phase"),
                            str(stage3db / "uploads" / "stage3.pdf"),
                            "p-phase", on_phase=seen.append)
     assert seen == ["embedding", "indexing"]
@@ -235,11 +246,21 @@ def test_save_paper_reports_real_embedding_and_indexing_phases(stage3db, monkeyp
     assert db.query("SELECT COUNT(*) AS n FROM chunks WHERE paper_id=?", (pid,))[0]["n"] == 1
 
 
-def _client(*routers) -> TestClient:
+def _client(*routers, auth: bool = False) -> TestClient:
+    """只挂指定 router 的迷你应用。
+
+    阶段 B 起业务 router 上都有 `Depends(get_current_user)`，裸 TestClient 会是
+    401；`auth=True` 时给这个客户端种一个真实会话 cookie（健康检查保持公开）。
+    """
+    from app import auth
+
     application = FastAPI()
     for router in routers:
         application.include_router(router)
-    return TestClient(application)
+    client = TestClient(application)
+    if auth:
+        client.cookies.set("rc_session", auth.create_session(UID))
+    return client
 
 
 def test_health_deep_reports_all_checks(stage3db):
@@ -274,10 +295,10 @@ def test_health_deep_isolates_single_failure(stage3db, monkeypatch):
 
 
 def test_sse_first_frame_and_done_frame(stage3db):
-    jid = jobs_svc.create("a.pdf", str(stage3db / "uploads" / "a.pdf"), "p1")
+    jid = jobs_svc.create(UID, "a.pdf", str(stage3db / "uploads" / "a.pdf"), "p1")
     jobs_svc.update(jid, status="done", stage="done", progress=100,
                     finished_at=jobs_svc._now(), result={"status": "ok"})
-    with _client(jobs_api.router) as client:
+    with _client(jobs_api.router, auth=True) as client:
         r = client.get(f"/api/jobs/{jid}/events")
     assert r.status_code == 200, r.text
     assert "text/event-stream" in r.headers["content-type"]
