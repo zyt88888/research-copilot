@@ -1,0 +1,79 @@
+import { defineConfig, devices } from "@playwright/test";
+import path from "path";
+
+/**
+ * 浏览器兼容冒烟：四个 project 覆盖三内核 + 375px 窄屏。
+ *
+ * 用 `next dev` 而不是 `next build && next start`：冒烟要能在 CI 里 2 分钟内跑完，
+ * 生产构建是另一条流水线（`npm run build`）的事。dev 模式下 React 的 hydration
+ * 行为与生产一致，兼容性问题（白屏、事件不响应、CSS 单位失效）都能暴露。
+ *
+ * 375×812 用 webkit 而不是 chromium：移动端验收主要针对 iOS Safari，
+ * 用 iPhone 内核 + 精确视口才测得出 `100vh` 被地址栏压住、`gap` 失效这类问题。
+ */
+export default defineConfig({
+  testDir: "./tests",
+  // 失败产物默认落在 test-results/。跑第二次时 Playwright 会先整目录删除，
+  // 在上万个小文件（trace.zip + 截图）的情况下这步很慢，也容易撞上「批量删除」
+  // 类安全策略。CI 里用 PW_OUTPUT_DIR 指到一个按时间戳新建的目录即可绕开。
+  outputDir: process.env.PW_OUTPUT_DIR || "./test-results",
+  timeout: 45_000,
+  expect: { timeout: 10_000 },
+  // 三内核 + 一个移动视口共 24 条用例。默认按 CPU 核数开满 worker 时，
+  // webkit 在 Windows 上会被 Next dev 的首屏编译挤到崩溃（browser has been
+  // closed），Firefox 的窄屏用例也会因编译抖动误报溢出。固定 2 个 worker
+  // 并把重试留给 CI，是这套冒烟在本机/流水线都能稳定复现的配置。
+  fullyParallel: true,
+  workers: 2,
+  retries: process.env.CI ? 1 : 1,
+  reporter: [["list"]],
+  use: {
+    baseURL: "http://127.0.0.1:3100",
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
+  },
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    { name: "firefox", use: { ...devices["Desktop Firefox"] } },
+    { name: "webkit", use: { ...devices["Desktop Safari"] } },
+    {
+      name: "mobile-375",
+      use: { ...devices["iPhone SE"], viewport: { width: 375, height: 812 } },
+    },
+  ],
+  // 冒烟的断言不只看「前端能渲染」，还要「列表非空」——首页的论文来自
+  // :8000 的后端。所以这里把后端一起拉起来，否则 `npx playwright test`
+  // 单跑必然卡在「论文列表非空」上，得靠人工先起服务，CI 里也不可复现。
+  webServer: [
+    {
+      command: "npm run dev -- -p 3100",
+      url: "http://127.0.0.1:3100",
+      reuseExistingServer: !process.env.CI,
+      timeout: 180_000,
+      // Windows 上收尾会卡死的真正原因不是「进程不肯退」，而是 Playwright 默认
+      // 用 pipe 接 webServer 的 stdout：`npm run dev` 会再拉一个 node 子进程，
+      // 子进程继承了同一个管道，用例早跑完了、管道却永远等不到 EOF，整套测试
+      // 就会挂在「6 passed」之后不动（实测多挂 7 分钟到 3.8 小时）。
+      // gracefulShutdown 只治「进程不退」，治不了这个，所以直接不读管道。
+      stdout: "ignore",
+      stderr: "ignore",
+      gracefulShutdown: { signal: "SIGTERM", timeout: 500 },
+    },
+    {
+      command: "python -m uvicorn app.main:app --host 127.0.0.1 --port 8000",
+      cwd: path.resolve(__dirname, "../backend"),
+      url: "http://127.0.0.1:8000/api/health",
+      reuseExistingServer: !process.env.CI,
+      timeout: 120_000,
+      stdout: "ignore",
+      stderr: "ignore",
+      gracefulShutdown: { signal: "SIGTERM", timeout: 500 },
+      env: {
+        // 前端跑在 3100，后端默认只放行 3000；显式放开免得浏览器直接跨域被拦
+        CORS_ORIGINS:
+          "http://localhost:3000,http://127.0.0.1:3000," +
+          "http://localhost:3100,http://127.0.0.1:3100",
+      },
+    },
+  ],
+});

@@ -16,6 +16,11 @@ out/
 .turbo/
 *.tsbuildinfo
 
+# Playwright：失败产物（trace.zip/截图）体积大且可复现，按需用 PW_OUTPUT_DIR 指到 data/pw/
+web/test-results/
+web/playwright-report/
+data/pw/
+
 # 运行期数据（演示库 app.db 与 uploads 随仓库提供，仅忽略临时文件）
 # PostgreSQL 数据目录 / 迁移前备份（阶段2）
 data/pg/
@@ -26,6 +31,16 @@ data/app.db-shm
 data/code_artifacts/
 data/figures/
 data/thumbnails/
+# 压测临时库与解析产物（阶段4）：克隆库、上传的样本 PDF 跑完即弃
+data/loadtest/
+data/loadtest_base/
+# locust 原始 CSV / 服务端访问日志体积大且可复现，不入库；
+# load_*.json（每轮汇总）与 report_*.md 是验收证据，保留提交
+data/reports/locust_*
+data/reports/server_*.log
+data/reports/jobs_*.json
+data/reports/_smoke/
+backend/tests/load/fixtures/
 # 本地翻译模型缓存（镜像内已预置，不入库）
 data/hf/
 

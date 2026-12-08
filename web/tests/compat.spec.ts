@@ -1,0 +1,108 @@
+import { expect, test, type Page } from "@playwright/test";
+
+/**
+ * 浏览器兼容冒烟（阶段 4）。
+ *
+ * 每个用例都对应 docs/浏览器兼容清单.md 里的一行风险，失败即代表那条降级策略失效。
+ * 只断言「能不能用」，不断言像素——视觉回归交给截图，这里要的是三内核都能跑通。
+ */
+
+/** 收集页面未捕获异常与 console.error，任何一条都算失败。 */
+function watchErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(`console: ${m.text()}`);
+  });
+  return errors;
+}
+
+test("首页可渲染：顶栏与上传入口都在", async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.goto("/");
+  await expect(page.locator(".topbar")).toBeVisible();
+  await expect(page.locator(".dropzone")).toBeVisible();
+  // 不应出现 React 白屏（根节点空）或 hydration 报错
+  expect(errors.filter((e) => !e.includes("favicon"))).toEqual([]);
+});
+
+test("论文列表非空（后端可达、列表接口可用）", async ({ page }) => {
+  await page.goto("/");
+  const cards = page.locator(".paper");
+  await expect(cards.first()).toBeVisible({ timeout: 20_000 });
+  expect(await cards.count()).toBeGreaterThan(0);
+});
+
+test("上传入口可点击、可聚焦（键盘与触摸都能触发）", async ({ page }) => {
+  await page.goto("/");
+  const dz = page.locator(".dropzone");
+  await expect(dz).toHaveAttribute("role", "button");
+  await expect(dz).toHaveAttribute("tabindex", "0");
+  await dz.focus();
+  await expect(dz).toBeFocused();
+  // 文件选择器被触发即可（不需要真的上传，避免污染演示库）
+  const chooser = page.waitForEvent("filechooser", { timeout: 5_000 });
+  await dz.press("Enter");
+  await chooser;
+});
+
+test("窄屏无横向溢出（375px 硬约束）", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+  // 等列表真正渲染完再量：dev 模式首屏要编译，固定 sleep 会量到骨架屏
+  await expect(page.locator(".paper").first()).toBeVisible({ timeout: 20_000 });
+  const overflow = await page.evaluate(() => {
+    const doc = document.documentElement;
+    return {
+      scrollWidth: doc.scrollWidth,
+      clientWidth: doc.clientWidth,
+      offenders: Array.from(document.querySelectorAll<HTMLElement>("body *"))
+        .filter((el) => el.getBoundingClientRect().right > doc.clientWidth + 1)
+        .slice(0, 5)
+        .map((el) => `${el.tagName.toLowerCase()}.${el.className || "-"}`),
+    };
+  });
+  expect(overflow.scrollWidth, `溢出元素：${overflow.offenders.join(", ")}`)
+    .toBeLessThanOrEqual(overflow.clientWidth + 1);
+});
+
+test("危险操作弹窗在窄屏可用（vh → dvh 兜底）", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+  // 先等列表到位，否则「删除」按钮还没渲染就被当成「没有可删论文」跳过
+  await expect(page.locator(".paper").first()).toBeVisible({ timeout: 20_000 });
+  const del = page.locator(".paper").first().getByRole("button", { name: /删除/ });
+  if (!(await del.count())) test.skip(true, "当前文库没有可删除的论文");
+  await del.click();
+  const dialog = page.locator(".danger-dialog");
+  await expect(dialog).toBeVisible();
+  // 弹窗不得超出视口，否则底部「取消/确认」按钮点不到
+  const box = await dialog.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.height).toBeLessThanOrEqual(812);
+  await page.keyboard.press("Escape");
+});
+
+test("流式订阅的前置能力齐全，且视口单位有非零高度", async ({ page }) => {
+  await page.goto("/");
+  const probe = await page.evaluate(() => {
+    const css = (prop: string, value: string): boolean => {
+      try {
+        return !!(window.CSS && CSS.supports(prop, value));
+      } catch {
+        return false;
+      }
+    };
+    return {
+      stream: typeof ReadableStream === "function",
+      abort: typeof AbortController === "function",
+      dvh: css("height", "100dvh"),
+      // 顶栏高度来自 CSS；若 vh/dvh 全失效会塌成 0，这里顺带验兜底
+      topbarHeight: document.querySelector(".topbar")?.getBoundingClientRect().height ?? 0,
+    };
+  });
+  // compat.canStream() 的两个前提：缺任何一个都必须走轮询兜底（由单元测试覆盖）
+  expect(probe.stream).toBe(true);
+  expect(probe.abort).toBe(true);
+  expect(probe.topbarHeight).toBeGreaterThan(0);
+});

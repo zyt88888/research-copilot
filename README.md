@@ -386,7 +386,60 @@ npx tsc --noEmit                                     # 通过
 npm run build                                        # 11 个页面构建通过
 ```
 
-新增 `backend/tests/test_stage3.py`（12 项）覆盖阶段常量、ETA、单条 SQL、`health/deep` 单项失败隔离、SSE 首帧与 `on_phase` 回调；演示库 23 篇论文 / 8527 chunks / 51 条 runs 在双后端均保持原状。阶段 4（locust 两轮压测、Playwright 三内核、浏览器兼容清单）未启动；按改造提示词第 9 节的分阶段交付约定，阶段 3 验收材料交付后停在当前状态，下一阶段在收到阶段 3 确认后开始。
+新增 `backend/tests/test_stage3.py`（12 项）覆盖阶段常量、ETA、单条 SQL、`health/deep` 单项失败隔离、SSE 首帧与 `on_phase` 回调；演示库 23 篇论文 / 8527 chunks / 51 条 runs 在双后端均保持原状。
+
+## 6.9 阶段 4：压测、浏览器兼容与并发缺陷修复
+
+阶段 4 只做两件事：把「并发下会坏」变成「并发下有数」，把「浏览器兼容」变成可枚举清单。**检索质量参数一个都没动**，这条用等价性比对证明（见本节末）。
+
+**压测暴露的真问题**：50 并发下 388 个上传任务里 **207 个查不到（404，53.35%）**，整体错误率 **12.97%**。根因不是算力，是三个串行阻塞点：
+
+| 问题 | 根因 | 修法 |
+|---|---|---|
+| 列表接口 22ms 花在序列化 | `list_papers()` 每次现查 + FastAPI `jsonable_encoder` 逐字段编码 | 按 `graph_version()` 缓存**预序列化的 JSON 字节 + gzip**，命中直接 `Response(content=...)` |
+| 检索 P95 1.8s 而 CPU 只有 188% | `_load_index()` 每 2s 过期重建 BM25，重建期间持锁，检索全排队 | 改 **stale-while-revalidate**：过期后旧索引继续服务，只让一个后台线程重建 |
+| 任务 404 一半 | 基线把 job 存在进程内字典，多 worker 之间不共享 | 阶段 1 的 `jobs` 表 + 每受理即落库（本阶段补的是压测侧不再丢样本） |
+| 启动偶发死锁 | PG 初始化每条语句抢一次池连接 | 单连接顺序建表；池上限 8 → `DB_POOL_MAX=24` |
+| OpenBLAS `MemoryError` | 多进程解析各自开满线程 | `app/__init__.py` 钉住 `OMP_NUM_THREADS`，解析进程池改 `spawn` + `max_workers=1` |
+
+**两轮压测实测**（locust，同机，写克隆库 `research_load`，跑完即清理；预算按提示词口径）：
+
+| 指标 | 50 并发 × 300s | 100 并发 × 180s | 预算 |
+|---|---:|---:|:---:|
+| 总请求 / 失败 | 5375 / 0（0.00%） | 3228 / 0（0.00%） | 错误率 <1% ✅ |
+| 吞吐 | 17.93 req/s | 17.98 req/s | — |
+| `GET /api/papers` P95 / P99 | 890 / 1700ms | 4100 / 7200ms | <800 / <1500 ❌ |
+| `POST /api/chat` P95 | 5400ms | 15000ms | <2000 ❌ |
+| `GET /api/papers/{id}` P95 | 900ms | 4400ms | <500 ❌ |
+| `POST /api/papers/upload` P95 | 3500ms | 18000ms | <3000 ❌ |
+| job 可查终态 | 100%（569/569，404 **0**） | 40%（122/305，404 **0**） | 100% ❌ |
+| RSS 峰值 / CPU 峰值 | 624MB / 194% | 663MB / 215% | 无 OOM ✅ |
+
+结论要分开说：**正确性达标，延迟预算未达标**。404 从 53% 归零、错误率从 12.97% 归零是这一阶段真正修掉的东西；延迟没进预算的原因写在报告里——100 并发下 CPU 只有 215%（12 核），瓶颈是 embedding 推理与解析进程池串行排队，不是 CPU 打满，也不是检索权重的问题（检索质量另有用例锁死）。100 并发那轮 183 个任务结束时仍在 `queued/running`，属于吞吐上限而非丢任务，报告里如实标成 ❌ 而不是抹平。
+
+**改造前后对照的读法**：基线 P95 看着更低（列表 500ms vs 890ms），但它有 53% 的请求在「查不到任务」上快速失败、13% 直接报错——**失败比成功快**，两者不可直接比。可比的是错误率（12.97% → 0%）、404 比例（53.35% → 0%）与吞吐（20.94 → 17.93 req/s，-14.4%）。
+
+**检索质量硬约束**：`store.hybrid_search` 为性能改过实现（只物化可能入结果的候选，不再为 8527 个 chunk 都建字典），所以不靠「没动常量」自证，而是用基线跑出的 5 条固定查询做等价性比对——**top-10 逐条完全一致，顺序也一致，top-1 全对**。脚本 `backend/tests/load/retrieval_equiv.py`，基线数据 `data/reports/_retrieval_before.json`。
+
+**浏览器兼容**：`web/tests/compat.spec.ts` 6 个用例 × 4 个项目（chromium / firefox / webkit / 375×812）= 24 条，实测 **24 passed（38.1s）**，覆盖首页渲染、列表非空、上传入口可聚焦、375px 无横向溢出、窄屏弹窗不超出视口、流式前提能力。清单与降级策略见 [`docs/浏览器兼容清单.md`](docs/浏览器兼容清单.md)。注意 `webkit` 是 Windows 上的 WebKit + 视口模拟，**不是真机 iOS**，文档里单独列了「这套冒烟测不到什么」。
+
+**验收命令**：
+
+```bash
+cd backend
+python -m pytest -q                                   # SQLite：139 passed
+DATABASE_URL=postgresql://research:research@localhost:5432/research \
+  python -m pytest -q                               # PG：139 passed
+python tests/load/run_load.py --mode new --users 50 --duration 300 --port 8010
+python tests/load/run_load.py --report                # 出 data/reports/report_*.md
+python tests/load/retrieval_equiv.py                  # 检索质量等价性
+cd ../web
+npx tsc --noEmit
+powershell -ExecutionPolicy Bypass -File ../scripts/uitest.ps1   # 起服务→24 条→收服务
+```
+
+Windows 上 `npx playwright test` 直接跑会卡在收尾（Playwright 等它自己拉起的服务退出），所以用 `scripts/uitest.ps1`：脚本起服务、Playwright 复用、跑完强杀进程树。
+
 
 ---
 
