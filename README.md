@@ -150,9 +150,12 @@ Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/
 |---|---|---|
 | GET | `/api/health` | 健康检查，返回 `llm` / `embedding` 状态 |
 | GET | `/api/health/deep` | 深度自检：DB / pgvector 版本 / 磁盘剩余 / OCR 可加载性 / 近 5 分钟 worker 心跳；单项失败独立记录，不整体 500 |
-| GET | `/api/papers` | 论文列表（单条 SQL，`EXISTS` 子查询判定中文译文） |
+| GET | `/api/papers?q=&category=&cursor=&limit=` | 文库列表：只回 9 个瘦字段（id/title/category/year/num_pages/status/created_at/is_scanned/has_translation），支持关键词、7 大类过滤与游标分页（limit 默认 30、上限 100） |
+| GET | `/api/papers/categories` | 分类字典（7 个大类的 key 与中文名），前端筛选条按它渲染 |
 | GET | `/api/papers/stats` | 单条聚合 SQL 统计 papers / chunks / refs / translations / vectors / ready_papers / ocr_chunks |
 | GET | `/api/papers/{id}` | 论文详情；主键索引命中，只取必要列 |
+| GET | `/api/papers/{id}/summary` | 折叠行展开时调用：摘要前 200 字、作者、venue、封面 URL、TOC 前 10 条、分类与来源 |
+| PATCH | `/api/papers/{id}/category` | 手动改分类（7 大类之一）；写入后 `category_source='manual'`，重跑分类不覆盖 |
 | POST | `/api/papers/upload` | 上传 PDF：**202 受理**，返回 `job_id` + `status_url`；解析在后台进行，`sync=true` 时同步导入 |
 | POST | `/api/papers/batch-delete` | 批量删除论文（body `{ids:[]}`，单事务，返回逐条删除计数与失败原因） |
 | GET | `/api/papers/discover?source=arxiv\|s2\|both` | arXiv / Semantic Scholar 双源在线检索 |
@@ -164,7 +167,7 @@ Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/
 | GET | `/api/jobs/{job_id}/events` | SSE 进度推送（含 `: keep-alive` 注释帧）；不可用时前端自动降级 1s→2s→3s 退避轮询 |
 | GET | `/api/jobs/{job_id}/log` | 失败任务的子进程 stderr 尾部（最多 200 行） |
 | DELETE | `/api/jobs/{job_id}?purge=false\|true` | 取消任务 / 清除任务记录并删除临时 PDF |
-| GET | `/api/papers/{id}/chunks` | 阅读器分页切片（含 bbox） |
+| GET | `/api/papers/{id}/chunks?from_page=1&to_page=20` | 阅读器按页区间取正文块（默认 20 页），返回 `total_pages` / `has_more`；541 页那篇首屏从 1851KB 降到 52KB |
 | GET | `/api/papers/{id}/export?format=md\|html&lang=both` | 整篇导出 Markdown / HTML，可附加已缓存中文译文 |
 | GET | `/api/papers/{id}/pdf` | 下载原始 PDF（保持原版式） |
 | GET | `/api/papers/{id}/figures?limit=40` | 图文列表：图号 / 页码 / 图注（无 figure 块时退化为编号图注） |
@@ -442,6 +445,46 @@ Windows 上 `npx playwright test` 直接跑会卡在收尾（Playwright 等它�
 
 
 ---
+
+## 6.10 阶段 A：文库折叠、按页加载与自动分类
+
+这一阶段解决的是「文库一打开就把所有东西塞给浏览器」：列表带着整份页面几何、
+每张卡片都去拉封面、541 页那篇进阅读页一次性拉 3605 个块。改造后：
+
+| 位置 | 改造前 | 改造后 | 实测 |
+|---|---|---:|---:|
+| `GET /api/papers` 响应体 | 245KB（含 meta）/ 100KB（阶段 4 瘦身后） | 只回 9 个字段 | **6.2KB**（23 篇） |
+| 首屏封面请求 | 一屏 N 个 `/api/thumbnails/` | 折叠时不请求，展开才 1 个 | 浏览器断言为 0 |
+| 541 页论文首屏 chunks | 1851KB / 3605 块 | 20 页一片，滚动再取 | **52.2KB / 79 块** |
+
+**列表 → 折叠行**：一行 48px，只放「序号 · 标题 · 分类徽标 · 页数 · 状态」，
+点击原地展开（accordion，同时只开一行），展开时才调 `/summary` 拿作者、venue、
+摘要前 200 字与封面。作者/摘要为什么不在列表里：23 篇里同时最多 1 篇展开，
+合进列表等于为 22 篇白算。
+
+**分类**（`services/classify.py`）：7 个大类单选，入库时在 `dedup` 之后、
+`embedding` 之前多一个 `classifying` 阶段。LLM 优先（`temperature=0` + 固定候选集，
+保证同一篇论文重复分类结果一致），LLM 不可用或返回非法值时降级到关键词规则表。
+规则表按「专指词 3 分 / 通用词 1 分，标题命中 ×2」加权——不加权会出典型的错判：
+ViT 标题里 `transformers` 与 `image recognition` 各命中一次，等权时按优先级会归成
+「自然语言处理」。`category_source='manual'` 的论文永不自动覆盖（改分类、重新解析都不覆盖）。
+
+演示库 23 篇回填结果：NLP 15 / AI·ML 5 / CV 3，`Attention Is All You Need`、`BERT`、
+`GPT`、`LLaMA` 均落在 NLP，`ViT` / `DETR` / `Swin` 落在 CV，都带命中关键词可追溯。
+
+**验收命令**：
+
+```bash
+cd backend
+python -m pytest -q                                   # 149 passed
+python scripts/backfill_categories.py                 # 预演（不写库）
+python scripts/backfill_categories.py --apply         # 落库
+# 浏览器：起服务 → 36 条用例 → 收服务
+powershell -ExecutionPolicy Bypass -File scripts/uitest.ps1
+```
+
+浏览器侧 `web/tests/library.spec.ts` 锁住四条可测量行为：首屏列表响应 <30KB 且零封面请求、
+展开才出现 1 个封面 + 1 个 summary 请求、accordion 同时只开一行、375px 展开后无横向溢出。
 
 ## 7. 演示
 
