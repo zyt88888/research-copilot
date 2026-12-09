@@ -78,5 +78,6 @@ web/.next.bak/
 # 6.13 的 SMTP 实测：本地自签证书含私钥，收信目录是运行时产物，都不能入库
 data/smtp_e2e/
 data/smtp_ui/
+data/sla/
 data/reports/sui_*.log
 data/reports/smtp_*

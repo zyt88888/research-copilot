@@ -19,6 +19,8 @@ RUN pip install --no-cache-dir --retries 5 --timeout 120 -r requirements.txt
 
 # 再装可选依赖（按需开）
 # RUN pip install --no-cache-dir paddleocr paddlepaddle sentence-transformers
+# 短信通道需要企业资质。开通后加这一行，再配 SMS_*（见 backend/.env.example）：
+# RUN pip install --no-cache-dir -r requirements-sms.txt
 
 # 代码沙箱依赖（数据/绘图）。独立成层：不触发上面 requirements 层重装
 RUN pip install --no-cache-dir --retries 5 --timeout 120 \

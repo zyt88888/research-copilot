@@ -133,6 +133,76 @@ def purge_expired_guests() -> int:
     return n
 
 
+def transfer_user(from_id: str, to_id: str) -> dict:
+    """把游客名下的全部数据整体转给新注册账号（提示词 4.7 的加分项）。
+
+    为什么不「复制一份」：复制要处理论文去重、翻译缓存、向量索引的重复写入，
+    任何一处算错都会留下两份互相打架的数据。这里直接改 `user_id` + 搬目录，
+    原游客行最后删掉——迁移是原子语义上的「改名」，不是「拷贝」。
+
+    失败处理：业务行的事放在一个事务里（SQLite/PG 都支持），要么全转要么不动；
+    文件搬失败不回滚数据库——文件是附属物，论文行还在新账号名下，最坏情况是
+    封面/PDF 打不开，用户重传即可。日志里把失败目录打出来，比回滚掉整个注册
+    流程更合理（用户已经输了验证码、等了 60 秒，不该因为一张缩略图失败而白等）。
+    """
+    if not from_id or not to_id or from_id == to_id:
+        return {"papers": 0, "chunks": 0, "files": False, "moved": False}
+    counts: dict[str, int] = {}
+    with db.get_conn() as conn:
+        # 目标账号是刚注册的，理论上没有 graph_cache；显式清一次，
+        # 避免 PG 下 (user_id, version) 主键在 UPDATE 时撞车
+        conn.execute("DELETE FROM graph_cache WHERE user_id=?", (to_id,))
+        for table in _TABLES:
+            cur = conn.execute(
+                f"UPDATE {table} SET user_id=? WHERE user_id=?", (to_id, from_id))
+            counts[table] = cur.rowcount or 0
+        conn.execute("DELETE FROM sessions WHERE user_id=?", (from_id,))
+    moved = _move_dir(user_dir(from_id), user_dir(to_id))
+    with db.get_conn() as conn:
+        conn.execute("DELETE FROM users WHERE id=?", (from_id,))
+    from . import store
+    store.forget_user(from_id)
+    store.forget_user(to_id)
+    log.info("游客数据已迁移 from=%s to=%s papers=%s chunks=%s files=%s",
+             from_id, to_id, counts.get("papers", 0), counts.get("chunks", 0), moved)
+    return {"papers": counts.get("papers", 0), "chunks": counts.get("chunks", 0),
+            "files": moved, "moved": True}
+
+
+def _move_dir(src: Path, dst: Path) -> bool:
+    """把 src 整棵目录搬到 dst；dst 已存在时逐项合并。
+
+    为什么不用 `shutil.move` 一步到位：目标目录在「游客先上传、再注册」的路径上
+    通常不存在，但用户可能先注册过一次（目录已建）、游客数据里只有 uploads，
+    这时 `move` 到已存在目录会把 src 塞成 dst/src 的子目录，路径全错。
+    """
+    if not src.exists():
+        return True
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if not dst.exists():
+        try:
+            shutil.move(str(src), str(dst))
+            return True
+        except OSError as exc:
+            log.error("用户目录搬迁失败 src=%s dst=%s err=%r", src, dst, exc)
+            return False
+    ok = True
+    try:
+        for item in list(src.iterdir()):
+            target = dst / item.name
+            if item.is_dir() and target.is_dir():
+                for sub in list(item.iterdir()):
+                    shutil.move(str(sub), str(target / sub.name))
+                item.rmdir()
+            else:
+                shutil.move(str(item), str(target))
+        src.rmdir()
+    except OSError as exc:
+        log.error("用户目录合并失败 src=%s dst=%s err=%r", src, dst, exc)
+        ok = False
+    return ok
+
+
 def _loop() -> None:
     import time
     while True:

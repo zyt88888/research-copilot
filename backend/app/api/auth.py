@@ -169,7 +169,14 @@ async def send_code(body: SendBody, request: Request):
 
 # ---------------------------------------------------------------- 注册 / 登录
 @router.post("/register")
-def register(body: RegisterBody, request: Request, response: Response):
+def register(body: RegisterBody, request: Request, response: Response,
+             viewer: dict | None = Depends(optional_user)):
+    """注册。带游客会话时，新账号直接「接管」游客的数据（4.7 加分项）。
+
+    `viewer` 用 `optional_user` 而不是 `get_current_user`：正常注册是匿名的，
+    只有「游客 → 注册」这条路径上才有会话。迁移失败不回滚注册——用户已经等过
+    验证码，不该因为搬目录失败而白等；业务行在同一个事务里，失败就一行都没动。
+    """
     account, _ = auth.normalize_account(body.account)
     ok, reason = auth.validate_password(body.password)
     if not ok:
@@ -196,9 +203,20 @@ def register(body: RegisterBody, request: Request, response: Response):
         if "unique" in str(exc).lower() or "duplicate" in str(exc).lower():
             raise HTTPException(status_code=409, detail="该账号已注册，请直接登录") from exc
         raise
+    # 游客 → 注册：把这批数据整体挂到新账号，然后删掉游客行
+    adopted = None
+    if viewer and int(viewer.get("is_guest") or 0):
+        try:
+            adopted = purge.transfer_user(viewer["id"], user["id"])
+        except Exception:
+            log.exception("游客数据迁移失败 guest=%s", viewer.get("id"))
     auth.touch_login(user["id"])
     _set_session(response, user["id"], request)
-    return {"user": auth.public_user(user)}
+    out = {"user": auth.public_user(user)}
+    if adopted and adopted.get("moved"):
+        # 前端据此提示「已接管 N 篇文献」，也方便验收脚本断言
+        out["adopted"] = adopted
+    return out
 
 
 @router.post("/login")

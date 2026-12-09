@@ -70,6 +70,8 @@ export default function LoginPage() {
   const [channels, setChannels] = useState<Channels>({ email: false, sms: false });
   // 找回密码成功后的绿色提示：带回登录 Tab 显示，避免用户以为没成功
   const [notice, setNotice] = useState("");
+  // 来自游客提示条的「注册并保留数据」：注册时后端会迁移游客数据
+  const [keepGuest, setKeepGuest] = useState(false);
 
   // 三个视图共享，切 Tab 不清空
   const [account, setAccount] = useState("");
@@ -81,6 +83,8 @@ export default function LoginPage() {
     setNext(raw.startsWith("/") && !raw.startsWith("//") ? raw : "/");
     // 游客提示条上的「注册正式账号」直接落到注册 Tab，省一次手动切换
     if (sp.get("mode") === "register") setMode("register");
+    // keep=1 表示「带着游客数据来注册」，注册页要先把这件事说清楚
+    if (sp.get("keep") === "1") setKeepGuest(true);
   }, []);
 
   useEffect(() => {
@@ -177,6 +181,7 @@ export default function LoginPage() {
               channels={channels}
               next={next}
               go={go}
+              keepGuest={keepGuest}
               onNeedLogin={() => setMode("login")}
             />
           )}
@@ -371,13 +376,14 @@ function LoginForm({
 /* ============================== 注册 ============================== */
 
 function RegisterForm({
-  account, setAccount, channels, next, go, onNeedLogin,
+  account, setAccount, channels, next, go, keepGuest, onNeedLogin,
 }: {
   account: string;
   setAccount: (v: string) => void;
   channels: Channels;
   next: string;
   go: (t: string) => void;
+  keepGuest: boolean;
   onNeedLogin: () => void;
 }) {
   const [code, setCode] = useState("");
@@ -398,7 +404,28 @@ function RegisterForm({
   // 倒计时与找回密码共用同一个实现，卸载时自动清理 interval
   const { left: countdown, start: startCountdown } = useCountdown();
 
+  // 查重的「最后一次输入」标记：失焦查重是异步的，用户改完账号再回来时，
+  // 旧请求的响应可能后到，不比对就会给新账号贴上旧账号的「已注册」。
+  const checkSeq = useRef("");
+
   const type = detectAccountType(account);
+
+  async function checkAccount() {
+    const v = account.trim();
+    checkSeq.current = v;
+    // 只在邮箱格式下查：手机号通道未开通时注册页根本提交不了手机号
+    if (detectAccountType(v) !== "email") return;
+    try {
+      const r = await apiJson<{ available: boolean; account: string }>(
+        `/api/auth/check-account?account=${encodeURIComponent(v)}`,
+      );
+      if (checkSeq.current !== v || r.available) return;
+      // 只提示「已注册」，不提其它信息；用户仍可改账号继续填
+      setFieldErr((prev) => ({ ...prev, account: "该邮箱已注册，请直接登录" }));
+    } catch {
+      // 查重失败不阻塞注册：后端在提交时还有唯一约束兜底（409）
+    }
+  }
   const pw = useMemo(() => strength(password), [password]);
   const pwCheck = useMemo(() => validatePassword(password), [password]);
 
@@ -490,6 +517,11 @@ function RegisterForm({
           当前环境未配置邮件 / 短信服务，暂时无法获取验证码。
         </div>
       )}
+      {keepGuest && (
+        <div className="auth-banner info">
+          检测到游客数据：注册完成后这些文献会自动转到新账号。
+        </div>
+      )}
       {err && <div className="auth-banner" role="alert">{err}</div>}
 
       <div className="auth-field">
@@ -509,6 +541,7 @@ function RegisterForm({
             placeholder={channels.sms ? "you@example.com 或 手机号" : "you@example.com"}
             value={account}
             aria-invalid={!!fieldErr.account}
+            onBlur={checkAccount}
             onChange={(e) => {
               setAccount(e.target.value);
               setCodeMsg("");

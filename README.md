@@ -185,6 +185,12 @@ RC_BASE=http://127.0.0.1:8011 python scripts/demo_e2e.py   # 换端口
 | `SMS_SIGN_NAME` / `SMS_TEMPLATE_CODE` | 短信签名 / 模板号（需备案） | 空 |
 | `SMS_ACCESS_KEY_ID` / `SMS_ACCESS_KEY_SECRET` | 云厂商子账号密钥 | 空 |
 
+> 短信 SDK（阿里云 `alibabacloud_dysmsapi20170525` / 腾讯云 `tencentcloud-sdk-python`）
+> **默认不装**：未开通时 `sms.py` 根本不会 import 它们，装了只是白占镜像体积。
+> 拿到资质并填好 `SMS_PROVIDER` 之后再 `pip install -r backend/requirements-sms.txt`
+> （Docker 里取消 `Dockerfile.backend` 里那行注释）。漏装的表现是发送时日志报
+> `ImportError`，前端只有一句「验证码发送失败，请稍后重试」——因为原始异常不外露。
+
 Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/app/data/app.db` 覆盖进容器，避免读到宿主机的绝对路径。
 
 ---
@@ -489,6 +495,47 @@ powershell -ExecutionPolicy Bypass -File ../scripts/uitest.ps1   # 起服务→3
 Windows 上 `npx playwright test` 直接跑会卡在收尾（Playwright 等它自己拉起的服务退出），所以用 `scripts/uitest.ps1`：脚本起服务、Playwright 复用、跑完强杀进程树。
 本机若同时装了多个 Python，用 `-Python <解释器路径>` 指定装了 `argon2` 的那个——脚本会把同一个解释器传给登录夹具里的迁移步骤，否则会出现「服务用 3.13 起、夹具用 3.10 调脚本」这种半通不通的状态。
 
+### 账号体系后的压测复测（6.9 的结论对新架构不再成立，重跑）
+
+上面那两轮是**账号体系之前**跑的：所有接口匿名可打。加完鉴权后，原来的
+`locustfile.py` 一个会话都不建，312 个请求会全部 401——量到的是「鉴权中间件
+有多快」，业务延迟一条都没有。改造三处：
+
+1. `on_start` 先拿会话：配了 `LOAD_ACCOUNT` / `LOAD_PASSWORD` 走真实登录
+   （顺带压 argon2 这个 CPU 热点），没配则 `POST /api/auth/guest`。游客与
+   注册用户权限相同，且每个虚拟用户一份数据，天然隔离；
+2. 论文 id 缓存从模块级 `_STATE` 挪到实例上——跨用户共享会拿到别人的 id，
+   详情请求全 404，看起来像接口坏了；
+3. 进度轮询只查**自己**创建的 job。第一版共用全局 `_JOBS`，60 秒就积了
+   **14 条 404**，全是「A 拿 B 的 job_id」——这恰恰证明隔离是对的，记成
+   「任务查不到」属于误报。
+
+复测（10 并发 × 60s，SQLite + 独立数据目录）：
+
+```
+Aggregated  312 reqs  0 failed (0.00%)  P50 82ms  P95 220ms  P100 350ms
+POST /api/auth/guest (setup)  P50 190ms  P95 270ms
+GET  /api/papers             P50 63ms   P95 120ms
+POST /api/chat               P50 110ms  P95 160ms
+POST /api/papers/upload      P50 140ms  P95 230ms
+GET  /api/jobs/{id}          P50 66ms   P95 116ms     ← 404 归零
+```
+
+两条 SLA（第 5 节）：
+
+```bash
+python scripts/bench_auth_sla.py --base http://127.0.0.1:8000 \
+  --data-dir ../data/sla --create --n 60
+# 登录接口 60 次成功 / 0 次失败
+# min 280ms  p50 337ms  p95 388ms  max 397ms   PASS  P95 < 500ms
+
+node web/scripts/measure_login_perf.mjs      # 生产构建，每次新建上下文避开缓存
+# 中位数：LCP 168ms / load 174ms / 墙钟 179ms  PASS 首屏 < 1500ms
+```
+
+首屏不能只看 TTFB（18–42ms）：登录页是 client component，`curl` 量到的是
+HTML 到手，真正「看得见」要等 hydration 后的 LCP。
+
 
 ---
 
@@ -705,7 +752,7 @@ $ python scripts/migrate_add_users.py --owner demo@local --create --take-over-le
   `GET /api/auth/channels` 返回 `sms:false`，前端手机号选项置灰，后端 400 明确报错。
 - **阶段 C（前端登录体验）**：C-0（同源）、C-1（`/login`）、C-2（守卫 / 401 拦截 /
   用户菜单 / 设置页）、C-3（Playwright 登录夹具）、C-4（游客提示条）、
-  C-5（375px 复核）、C-6（找回密码入口）均已完成，见 6.12。
+  C-5（375px 复核）、C-6（找回密码入口）、C-7（游客数据迁移）均已完成，见 6.12。
 
 ## 6.12 阶段 C：前端登录体验
 
@@ -888,9 +935,10 @@ URL 会带到下一个账号的页面上。
    文案，所以 `GET /api/auth/me` 对游客额外返回 `notice`。只把登录响应里的
    `notice` 存进 state 是不够的：游客一刷新页面，登录那份响应早没了，提示条会
    凭空消失，用户还以为自己是正式账号。
-2. **不做「一键注册保留数据」**。那需要把 guest 名下的 papers/chunks 整体迁移到
-   新账号，属于提示词 4.6 的加分项。这里只做提示与入口，并明确写「不会自动迁移」
-   ——按钮写着「保留」却悄悄丢数据，比不做更糟。
+2. **「注册保留数据」从 C-7 起变成真迁移**。C-4 当时只做提示与入口，并明确写
+   「不会自动迁移」——按钮写着「保留」却悄悄丢数据，比不做更糟。现在 CTA 带
+   `keep=1`，注册请求携带游客会话，后端把数据整体改名到新账号（见 C-7），
+   文案才敢写「注册后这些文献会转到新账号」。
 3. **登录页不显示黄条**（`body:has(.auth-shell) .guest-banner { display: none }`）。
    登录页是整屏两栏，顶上多一条会把左栏压得贴不到顶边；何况用户站在登录页时，
    「去注册」正是他正在做的事。
@@ -900,7 +948,7 @@ URL 会带到下一个账号的页面上。
 ```
 POST /api/auth/guest → 200  notice=游客模式 · 数据仅保留 24 小时，退出即清除
 GET  /api/auth/me    → 200  notice 相同，user.is_guest=true     ← 刷新不丢的依据
-黄条文案：游客模式 · 数据仅保留 24 小时，退出即清除 注册正式账号 当前文库不会自动迁移
+黄条文案：游客模式 · 数据仅保留 24 小时，退出即清除 注册并保留 1 篇 注册后这些文献会转到新账号
 计算样式：bg rgb(255,251,235) / border-bottom rgb(253,230,138) / color rgb(146,64,14)
 位置：在 <header> 之后、<main> 之前
 刷新页面 → 黄条仍在（不依赖登录时那份响应）
@@ -978,6 +1026,51 @@ node web/scripts/verify_reset_ui.mjs  → 20 passed / 0 failed
   PASS  新密码登录成功 [/]  顶栏是同一个账号 [找回密码实测]
 ```
 
+### C-7 游客注册保留数据（4.7 加分项）
+
+游客上传了一堆论文，点「注册」时最怕的是「数据没了」。现在这条路径是真迁移：
+CTA 带 `?mode=register&keep=1`，注册请求本身带着游客会话（`optional_user`），
+后端建完账号后调 `purge.transfer_user(guest_id, new_id)`。
+
+实现上的两个取舍：
+
+- **改 `user_id` + 搬目录，不复制**。复制要处理论文去重、翻译缓存、向量索引的
+  重复写入，任何一处算错都会留下两份互相打架的数据。`transfer_user` 在一个
+  事务里把 10 张业务表的 `user_id` 改成新账号，再把 `data/users/{guest}` 整棵
+  目录搬过去，最后删游客行——是「改名」，不是「拷贝」。
+- **文件搬失败不回滚数据库**。用户已经输过验证码、等过 60 秒，不该因为一张
+  缩略图搬不动而白等；论文行已在新账号名下，最坏是封面打不开、重传即可。
+  失败目录会打日志，而不是悄悄吞掉。
+
+单元测试 `test_guest_transfer.py` 4 项（含反证：两个游客互不影响、无数据时
+注册仍成功、匿名注册响应里不出现 `adopted`）：
+
+```
+python -m pytest tests/test_guest_transfer.py -q   → 4 passed
+```
+
+浏览器验收 `verify_guest_adopt.mjs`（真 SMTP 收码，11/0）：
+
+```
+PASS  CTA 写明保留数量 [注册并保留 1 篇]
+PASS  备注承诺会转过去 [注册后这些文献会转到新账号]
+PASS  落到注册 Tab 且带 keep=1
+PASS  注册页提示会迁移 [检测到游客数据：注册完成后这些文献会自动转到新账号。]
+PASS  新账号里能看到那篇 / 游客提示条已消失 / 当前身份是注册用户
+```
+
+三个坑，都值得记：
+
+1. **测试库缺 `user_id` 列**。`TestClient` 不是 context manager，app 的 startup
+   事件不触发，`init_db()` 从来没在这个临时库上跑过；老库缺列，迁移时直接
+   `no such column: user_id`。修法是在测试的 autouse fixture 里显式 `init_db()`
+   （幂等）。真实部署不受影响——uvicorn 启动一定走 startup。
+2. **沙箱里异步上传会 `BrokenProcessPool`**。解析走 `ProcessPoolExecutor(spawn)`，
+   子进程被环境杀掉。验迁移不需要任务队列，脚本改用 `sync=true` 同步解析。
+3. **Playwright 的 `hasText` 对中文返回 0**。`locator(sel, {hasText:"游客数据"})`
+   和 `.filter({hasText})` 都匹配不到，但 `allTextContents()` 明明拿得到；改成
+   读 `textContent()` 再正则断言。
+
 ### 两个部署阻断（这轮顺手挖出来的）
 
 **1. `requirements.txt` 漏了 `argon2-cffi`。** `app/auth.py` 直接
@@ -1009,6 +1102,7 @@ npx playwright test（chromium / firefox / webkit / mobile-375）→ 37 passed�
 web/scripts/verify_stage_c_guest.mjs                          → 20 passed
 web/scripts/verify_stage_c_mobile.mjs                          → 42 passed
 web/scripts/verify_reset_ui.mjs                                → 20 passed（C-6）
+web/scripts/verify_guest_adopt.mjs                             → 11 passed（C-7）
 ```
 
 C-4 的改动对正式账号零影响：`GuestBanner` 在非游客身份下直接返回 `null`，

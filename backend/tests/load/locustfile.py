@@ -49,7 +49,6 @@ SEARCH_QUERIES = [
 # 上传后产生的 job_id 汇总，供 run_load.py 做「每个 job 都能查到终态」核验
 _JOBS: list[str] = []
 _JOBS_LOCK = threading.Lock()
-_STATE: dict[str, object] = {"papers": [], "loaded_at": 0.0}
 
 
 _BLOB_CACHE: dict[str, bytes] = {}
@@ -78,28 +77,63 @@ def _pick_upload() -> tuple[str, bytes]:
     return name, _fixture_bytes(name)
 
 
-def _refresh_papers(client) -> None:
-    """缓存论文 id 列表，供详情/检索用；过期 60s 重取，避免每请求都打列表。"""
-    now = time.time()
-    if _STATE["papers"] and now - float(_STATE["loaded_at"]) < 60:
-        return
-    with client.get("/api/papers", name="GET /api/papers (seed)",
-                    catch_response=True) as r:
-        if r.status_code == 200:
-            items = r.json().get("papers") or []
-            ids = [p.get("id") for p in items if isinstance(p, dict) and p.get("id")]
-            if ids:
-                _STATE["papers"] = ids
-                _STATE["loaded_at"] = now
-
-
 class ResearchUser(HttpUser):
-    """按 40/20/25/10/5 配比混合打五类请求。"""
+    """按 40/20/25/10/5 配比混合打五类请求。
+
+    每个虚拟用户在 `on_start` 里先拿一个会话，否则 77 个业务接口全部 401，
+    压出来的是「鉴权中间件有多快」，不是业务有多快。
+
+    两种取会话方式：
+    - 配了 `LOAD_ACCOUNT` / `LOAD_PASSWORD`：走真实登录，顺带把 argon2 校验
+      这个 CPU 热点压进去（这也是 `/api/auth/login` P95 的来源）；
+    - 没配：`POST /api/auth/guest`。游客与注册用户权限相同，且天然隔离——
+      每个虚拟用户一份数据，列表/详情不会互相踩。
+    """
 
     wait_time = between(1, 3)
 
     def on_start(self) -> None:
-        _refresh_papers(self.client)
+        self.papers: list[str] = []
+        self.loaded_at = 0.0
+        # 自己上传的任务。不能共用全局 _JOBS：别人的 job 按隔离规则就是 404，
+        # 会把「隔离正常」记成「任务查不到」——上一轮 14 条失败全是这么来的。
+        self.jobs: list[str] = []
+        account = os.getenv("LOAD_ACCOUNT", "").strip()
+        password = os.getenv("LOAD_PASSWORD", "").strip()
+        if account and password:
+            with self.client.post("/api/auth/login", name="POST /api/auth/login (setup)",
+                                  json={"account": account, "password": password},
+                                  catch_response=True) as r:
+                if r.status_code != 200:
+                    r.failure(f"登录失败 HTTP {r.status_code}")
+                    return
+        else:
+            with self.client.post("/api/auth/guest", name="POST /api/auth/guest (setup)",
+                                  catch_response=True) as r:
+                if r.status_code != 200:
+                    r.failure(f"游客创建失败 HTTP {r.status_code}")
+                    return
+        # 会话确认：拿不到 cookie 时后续全是 401，早点报出来比看一堆红字省事
+        with self.client.get("/api/auth/me", name="GET /api/auth/me (setup)",
+                             catch_response=True) as r:
+            if r.status_code != 200:
+                r.failure(f"会话没建起来 HTTP {r.status_code}")
+        self._refresh_papers()
+
+    def _refresh_papers(self) -> None:
+        """缓存自己的论文 id，60s 过期。必须挂在实例上：跨用户共享会拿到别人的 id，
+        后续详情请求全 404，看起来像接口坏了。"""
+        now = time.time()
+        if self.papers and now - self.loaded_at < 60:
+            return
+        with self.client.get("/api/papers", name="GET /api/papers (seed)",
+                             catch_response=True) as r:
+            if r.status_code == 200:
+                items = r.json().get("papers") or []
+                ids = [p.get("id") for p in items if isinstance(p, dict) and p.get("id")]
+                if ids:
+                    self.papers = ids
+                    self.loaded_at = now
 
     # ---- 40% 列表 ----
     @task(40)
@@ -114,20 +148,19 @@ class ResearchUser(HttpUser):
             except json.JSONDecodeError:
                 r.failure("响应不是 JSON")
                 return
-            items = data.get("papers") if isinstance(data, dict) else data
-            if not items:
-                r.failure("列表为空（演示库应有 23 篇）")
+            # 新游客列表本来就是空的，不能判失败；只校验结构
+            if not isinstance(data, dict) or "papers" not in data:
+                r.failure("响应缺少 papers 字段")
 
     # ---- 20% 详情 ----
     @task(20)
     def paper_detail(self) -> None:
-        ids = _STATE["papers"] or []
-        if not ids:
-            _refresh_papers(self.client)
-            ids = _STATE["papers"] or []
-        if not ids:
+        if not self.papers:
+            self._refresh_papers()
+        if not self.papers:
+            # 还没上传过论文，详情请求无处可打；跳过而不是记一次「空跑」
             return
-        pid = random.choice(ids)  # type: ignore[arg-type]
+        pid = random.choice(self.papers)
         with self.client.get(f"/api/papers/{pid}", name="GET /api/papers/{id}",
                              catch_response=True) as r:
             if r.status_code != 200:
@@ -162,6 +195,7 @@ class ResearchUser(HttpUser):
                 body = {}
             job_id = (body or {}).get("job_id")
             if job_id:
+                self.jobs.append(job_id)
                 with _JOBS_LOCK:
                     _JOBS.append(job_id)
                 _dump_jobs()  # 每受理一个就落盘：worker 被 master 强杀也不会丢样本
@@ -174,12 +208,14 @@ class ResearchUser(HttpUser):
             if MODE == "new" and not body.get("status_url"):
                 r.failure("202 响应缺少 status_url")
                 return
+            # 新论文要等解析完才进列表；把缓存标记为过期，下一次详情任务会重取，
+            # 否则这个虚拟用户全程只有空列表，20% 的详情流量一条都打不出去
+            self.loaded_at = 0.0
 
     # ---- 5% 进度轮询 ----
     @task(5)
     def poll_job(self) -> None:
-        with _JOBS_LOCK:
-            job_id = _JOBS[-1] if _JOBS else None
+        job_id = self.jobs[-1] if self.jobs else None
         if not job_id:
             return
         path = (f"/api/jobs/{job_id}" if MODE == "new"
