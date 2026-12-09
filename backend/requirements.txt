@@ -8,6 +8,9 @@ numpy>=1.26
 requests>=2.32
 python-dotenv>=1.0
 pytest>=8.3
+# 密码哈希（argon2id）。app/auth.py 直接 import argon2，缺它后端起不来，
+# 而本机若恰好全局装过，测试全绿也掩盖不了镜像里 ImportError。
+argon2-cffi>=23.1
 
 # PostgreSQL 16 + pgvector（阶段2）
 psycopg[binary,pool]>=3.2

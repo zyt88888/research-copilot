@@ -30,13 +30,15 @@ import type { NextRequest } from "next/server";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-// 容器内用服务名（backend:8000），本机开发用回环地址。
-// 曾经默认写死 `http://backend:8000`，导致本地起前端时 Agent 页直接 500。
-const BACKEND = (
-  process.env.BACKEND_INTERNAL ||
-  process.env.NEXT_PUBLIC_BACKEND ||
-  "http://127.0.0.1:8000"
-).replace(/\/+$/, "");
+// 转发目标**每次请求时读**，不要在模块顶层算好常量：
+// - 容器内由 compose 注入 `BACKEND_INTERNAL=http://backend:8000`；
+// - 本机开发不注入，回环地址兜底；
+// - 顶层求值会把 build 期的值固化进产物（尤其 NEXT_PUBLIC_* 会被内联），
+//   改环境变量重启也不生效，排查起来极难。
+function backendBase(): string {
+  const raw = process.env.BACKEND_INTERNAL || "http://127.0.0.1:8000";
+  return raw.replace(/\/+$/, "");
+}
 
 // 逐跳头：只对单次连接有意义，转发会引发协议错误
 const HOP_BY_HOP = new Set([
@@ -78,7 +80,8 @@ function responseHeaders(src: Headers): Headers {
 }
 
 async function proxy(req: NextRequest, path: string[]): Promise<Response> {
-  const target = `${BACKEND}/api/${path.join("/")}${new URL(req.url).search}`;
+  const base = backendBase();
+  const target = `${base}/api/${path.join("/")}${new URL(req.url).search}`;
   const method = req.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD";
 
@@ -96,7 +99,7 @@ async function proxy(req: NextRequest, path: string[]): Promise<Response> {
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
     return Response.json(
-      { detail: `后端不可达（${BACKEND}）：${reason}` },
+      { detail: `后端不可达（${base}）：${reason}` },
       { status: 502 },
     );
   }

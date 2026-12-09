@@ -10,7 +10,9 @@ COPY web/package.json web/package-lock.json* ./
 RUN npm install --no-audit --no-fund
 
 COPY web .
-ENV NEXT_PUBLIC_BACKEND=http://127.0.0.1:8000
+# 同源代理：服务端转发目标由**运行时**环境变量 BACKEND_INTERNAL 决定
+# （docker-compose 传 http://backend:8000）。这里不要再写 NEXT_PUBLIC_BACKEND：
+# Next 会在 build 时把 NEXT_PUBLIC_* 内联成字面量，反而盖掉运行时配置。
 RUN npm run build
 
 # --- Runtime：只装生产依赖 ---

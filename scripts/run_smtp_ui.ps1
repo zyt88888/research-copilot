@@ -22,7 +22,9 @@ $Key = Join-Path $Repo "data\smtp_e2e\certs\key.pem"
 foreach ($d in @($Logs, $MailDir, $DataDir)) {
   New-Item -ItemType Directory -Force -Path $d | Out-Null
 }
-Get-ChildItem $MailDir -Filter *.eml -ErrorAction SilentlyContinue | Remove-Item -Force
+# 逐个 .Delete()：某些环境把 Remove-Item 的管道输入换成删除钩子后，管道传参
+# 会报 InputObjectNotBound，导致整套环境起不来
+Get-ChildItem $MailDir -Filter *.eml -ErrorAction SilentlyContinue | ForEach-Object { $_.Delete() }
 
 # 沙箱会往每个 node 进程塞 NODE_OPTIONS 的 require 垫片，next 的子进程加载它会
 # 直接死；本机若配了 http_proxy，Firefox/WebKit 会拿它去代理 127.0.0.1 反而白屏

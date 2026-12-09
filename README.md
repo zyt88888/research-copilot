@@ -74,6 +74,12 @@ docker compose ps             # backend 应为 Up (healthy)
 
 打开 <http://localhost:3000>。
 
+> **容器内的后端地址由 `BACKEND_INTERNAL` 决定**（compose 已设为
+> `http://backend:8000`）。前端所有 `/api/*` 都由 `app/api/[...path]/route.ts`
+> 在服务端转发，容器里**不能写 `127.0.0.1:8000`**——那指向 web 容器自己，
+> 症状是页面能打开、接口全 502、登录页一直提示发送失败。自己写 compose
+> 或 k8s 清单时记得带上这个变量，它只在服务端使用，不需要 `NEXT_PUBLIC_` 前缀。
+
 > 国内网络需先给 Docker 配镜像加速（`~/.docker/daemon.json` 的 `registry-mirrors`），否则拉基础镜像会卡住。
 > 后端镜像默认用阿里云 PyPI 镜像装依赖，可加 `--build-arg PIP_INDEX_URL=...` 覆盖。
 > 中文 OCR 模型（PP-OCRv6 det + rec）已预下载并烘进后端镜像，**断网也能识别扫描件**，无需额外挂卷。
@@ -699,7 +705,7 @@ $ python scripts/migrate_add_users.py --owner demo@local --create --take-over-le
   `GET /api/auth/channels` 返回 `sms:false`，前端手机号选项置灰，后端 400 明确报错。
 - **阶段 C（前端登录体验）**：C-0（同源）、C-1（`/login`）、C-2（守卫 / 401 拦截 /
   用户菜单 / 设置页）、C-3（Playwright 登录夹具）、C-4（游客提示条）、
-  C-5（375px 复核）均已完成，见 6.12。
+  C-5（375px 复核）、C-6（找回密码入口）均已完成，见 6.12。
 
 ## 6.12 阶段 C：前端登录体验
 
@@ -943,12 +949,66 @@ static paths，这一步要 fork 一个 jest-worker 子进程。在受限环境�
 node web/scripts/verify_stage_c_mobile.mjs → 42 passed / 0 failed
 ```
 
+### C-6 找回密码：补上「只有接口、没有入口」的那一半
+
+后端 `/api/auth/reset/send` 与 `/api/auth/reset` 在阶段 B 就写完了，也有
+`test_verify.py` 覆盖，但 `web/app/login/page.tsx` 里**一个 `reset` 都没有**——
+用户根本点不到。接口测试全绿也测不出这件事，所以这轮补的是入口：
+
+- 登录表单「记住我」右侧加「忘记密码？」，进入同一个卡片的第三个视图
+  （`mode="reset"`，此时隐藏 Tab，顶部给「← 返回登录」）；
+- 账号从登录框带过来，切视图不清空；
+- 发码文案写「**若该邮箱已注册**，验证码已发送」——后端对未注册邮箱也返回
+  200 但不发信，文案不能承诺必达，更不能提示「账号不存在」，否则这个接口
+  就成了账号探测器；
+- 重置成功后回登录 Tab，顶部绿色条「密码已重置，请用新密码登录」，账号保留；
+- 倒计时逻辑与注册页共用 `useCountdown()`，两处各写一份必然有一处忘了清 interval。
+
+实测（真 SMTP 收信 → 从 `.eml` 取码 → 改密 → 旧密码反证）：
+
+```
+node web/scripts/verify_reset_ui.mjs  → 20 passed / 0 failed
+  PASS  登录表单里有「忘记密码？」
+  PASS  Tab 在找回密码视图里隐藏
+  PASS  账号被带过来（切视图不清空）
+  PASS  提示「若该邮箱已注册」而不是承诺必达
+  PASS  收到找回密码邮件 [【科研小助手】验证码 388674（5 分钟内有效）]
+  PASS  回到登录页并提示密码已重置
+  PASS  旧密码被拒且文案不区分账号是否存在 [账号或密码错误]
+  PASS  新密码登录成功 [/]  顶栏是同一个账号 [找回密码实测]
+```
+
+### 两个部署阻断（这轮顺手挖出来的）
+
+**1. `requirements.txt` 漏了 `argon2-cffi`。** `app/auth.py` 直接
+`from argon2 import PasswordHasher`，但依赖清单里没有它——本机恰好全局装过，
+371 条测试全绿，把这个洞盖住了；`Dockerfile.backend` 只装
+`-r requirements.txt`，镜像起来就是 `ModuleNotFoundError`。已补进去。
+判别法：用一个**没装过 argon2** 的解释器起一次后端，或者直接看
+`python -c "import argon2"` 是否通过。
+
+**2. compose 的 `web` 没传 `BACKEND_INTERNAL`。** C-0 改成服务端代理后，
+转发目标默认 `127.0.0.1:8000`——在 web 容器里那是它自己，症状是页面能打开、
+所有 `/api/*` 502、登录页永远发不出验证码。已在 compose 里设为
+`http://backend:8000`，并把 `route.ts` 的地址读取从模块顶层挪进函数：
+`NEXT_PUBLIC_*` 会被 Next 在 build 时内联成字面量，顶层求值等于把 build 机器
+的配置焊进产物，改环境变量重启也不生效。
+
+反证（同一份产物，只改环境变量）：
+
+```
+BACKEND_INTERNAL=http://127.0.0.1:8021 → /api/health 200，/api/auth/me 401（未登录）
+BACKEND_INTERNAL=http://127.0.0.1:9    → 502 {"detail":"后端不可达（http://127.0.0.1:9）：fetch failed"}
+同源登录：POST /api/auth/login 200，Set-Cookie HttpOnly; SameSite=lax；/api/auth/me 200
+```
+
 ### 阶段 C 收尾：回归
 
 ```
 npx playwright test（chromium / firefox / webkit / mobile-375）→ 37 passed（54.1s）
 web/scripts/verify_stage_c_guest.mjs                          → 20 passed
 web/scripts/verify_stage_c_mobile.mjs                          → 42 passed
+web/scripts/verify_reset_ui.mjs                                → 20 passed（C-6）
 ```
 
 C-4 的改动对正式账号零影响：`GuestBanner` 在非游客身份下直接返回 `null`，

@@ -500,6 +500,74 @@ body:has(.auth-shell) main {
   background: #eff6ff;
   color: #1d4ed8;
 }
+/* 成功提示（找回密码完成后带回登录页） */
+.auth-banner.ok {
+  position: relative;
+  padding-right: 36px;
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+  color: #15803d;
+}
+.auth-banner-x {
+  position: absolute;
+  right: 4px;
+  top: 3px;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+.auth-banner-x:hover { background: rgba(21, 128, 61, 0.08); }
+
+/* ---------------- 忘记密码 ---------------- */
+/* 行内文字按钮：padding 撑到 32px，手机上不用瞄准 */
+.auth-link {
+  appearance: none;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--brand);
+  cursor: pointer;
+  padding: 6px 2px;
+  margin: -6px 0;
+  min-height: 32px;
+}
+.auth-link:hover { color: var(--brand-dark); text-decoration: underline; }
+
+.auth-head { margin-bottom: 16px; }
+.auth-head h2 {
+  margin: 6px 0 4px;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.auth-head p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-3);
+}
+.auth-back {
+  appearance: none;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  cursor: pointer;
+  padding: 6px 2px;
+  margin-left: -2px;
+  min-height: 32px;
+}
+.auth-back:hover { color: var(--ink); }
 
 /* ---------------- 窄屏 ---------------- */
 @media (max-width: 959px) {

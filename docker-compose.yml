@@ -69,6 +69,10 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-    # NEXT_PUBLIC_BACKEND 在 build 时硬编码进产物，默认 http://localhost:8000
-    # （浏览器可直接访问，避免 Next.js rewrite 30s 超时）
+    environment:
+      # 同源代理的服务端目标（app/api/[...path]/route.ts 读这个变量）。
+      # 容器内必须用服务名 backend，不能写 127.0.0.1——那指向 web 容器自己，
+      # 症状是页面能打开、所有 /api/* 全 502，登录页永远发不出验证码。
+      # 只在服务端使用，不需要 NEXT_PUBLIC_ 前缀（也不会进客户端 bundle）。
+      - BACKEND_INTERNAL=http://backend:8000
     restart: unless-stopped
