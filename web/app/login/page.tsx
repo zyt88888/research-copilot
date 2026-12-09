@@ -37,9 +37,12 @@ export default function LoginPage() {
   const [account, setAccount] = useState("");
 
   useEffect(() => {
+    const sp = new URLSearchParams(window.location.search);
     // 只接受站内路径，挡掉 //evil.com 这类协议相对地址
-    const raw = new URLSearchParams(window.location.search).get("next") || "/";
+    const raw = sp.get("next") || "/";
     setNext(raw.startsWith("/") && !raw.startsWith("//") ? raw : "/");
+    // 游客提示条上的「注册正式账号」直接落到注册 Tab，省一次手动切换
+    if (sp.get("mode") === "register") setMode("register");
   }, []);
 
   useEffect(() => {

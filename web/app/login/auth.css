@@ -8,6 +8,9 @@
 /* 登录页不显示全站顶栏：用 :has() 在 CSS 解析阶段就生效，
    比「挂载后再给 body 加 class」少一次首屏闪烁。 */
 body:has(.auth-shell) .topbar { display: none; }
+/* 游客黄条同理：登录页是整屏两栏，顶上多一条会把左栏压得贴不到顶边。
+   而且用户站在登录页时，「注册正式账号」这个引导本身就是他正在做的事。 */
+body:has(.auth-shell) .guest-banner { display: none; }
 body:has(.auth-shell) { background: #fff; }
 /* 登录页左右两栏自带底色，全局那层紫色光带会透出来把右侧表单弄脏 */
 body:has(.auth-shell)::before { display: none; }

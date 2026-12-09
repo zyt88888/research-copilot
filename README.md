@@ -696,7 +696,7 @@ $ python scripts/migrate_add_users.py --owner demo@local --create --take-over-le
 - **短信通道**：需企业资质，个人主体无法完成模板报备。未配置时
   `GET /api/auth/channels` 返回 `sms:false`，前端手机号选项置灰，后端 400 明确报错。
 - **阶段 C（前端登录体验）**：C-0（同源）、C-1（`/login`）、C-2（守卫 / 401 拦截 /
-  用户菜单 / 设置页）、C-3（Playwright 登录夹具）已完成，见 6.12；仅剩游客黄色提示条。
+  用户菜单 / 设置页）、C-3（Playwright 登录夹具）、C-4（游客提示条）均已完成，见 6.12。
 
 ## 6.12 阶段 C：前端登录体验
 
@@ -866,12 +866,60 @@ URL 会带到下一个账号的页面上。
 20 分钟不退出，用例本身早已跑完）。先手动起前后端再跑（`reuseExistingServer`
 会复用且不负责关闭），41 秒完成。
 
-### 阶段 C 剩余（C-4）
+### C-4 游客提示条
 
-- **游客黄色提示条**与登出后的缓存清理：顶部常驻「游客模式 · 数据仅保留 24 小时，
-  退出即清除」，文案取 `POST /api/auth/guest` 返回的 `notice`，不要前端硬编码。
-- 游客的登出清理已在 C-2 接好（清 `sessionStorage`、旧 `rp_tracking_user`、
-  整页跳转释放模块级缓存），缺的是那条常驻提示。
+顶部常驻一条浅黄提示：`游客模式 · 数据仅保留 24 小时，退出即清除`；右侧
+「注册正式账号」直达注册 Tab，末尾标明「当前文库不会自动迁移」。登出后的缓存
+清理在 C-2 已经接好（`sessionStorage`、旧 `rp_tracking_user`、整页跳转释放
+模块级缓存），这里补的是那条常驻提示本身。
+
+三个不那么直觉的决定：
+
+1. **文案由后端给，前端不硬编码**。改 `GUEST_TTL_HOURS` 时不该还要去改一遍前端
+   文案，所以 `GET /api/auth/me` 对游客额外返回 `notice`。只把登录响应里的
+   `notice` 存进 state 是不够的：游客一刷新页面，登录那份响应早没了，提示条会
+   凭空消失，用户还以为自己是正式账号。
+2. **不做「一键注册保留数据」**。那需要把 guest 名下的 papers/chunks 整体迁移到
+   新账号，属于提示词 4.6 的加分项。这里只做提示与入口，并明确写「不会自动迁移」
+   ——按钮写着「保留」却悄悄丢数据，比不做更糟。
+3. **登录页不显示黄条**（`body:has(.auth-shell) .guest-banner { display: none }`）。
+   登录页是整屏两栏，顶上多一条会把左栏压得贴不到顶边；何况用户站在登录页时，
+   「去注册」正是他正在做的事。
+
+实测（`web/scripts/verify_stage_c_guest.mjs`，真实 Chromium，**20/20 通过**）：
+
+```
+POST /api/auth/guest → 200  notice=游客模式 · 数据仅保留 24 小时，退出即清除
+GET  /api/auth/me    → 200  notice 相同，user.is_guest=true     ← 刷新不丢的依据
+黄条文案：游客模式 · 数据仅保留 24 小时，退出即清除 注册正式账号 当前文库不会自动迁移
+计算样式：bg rgb(255,251,235) / border-bottom rgb(253,230,138) / color rgb(146,64,14)
+位置：在 <header> 之后、<main> 之前
+刷新页面 → 黄条仍在（不依赖登录时那份响应）
+点「注册正式账号」→ /login?mode=register，注册 Tab aria-selected=true，黄条不显示
+退出登录 → 200，再进页面不再出现黄条
+375×667：横向溢出 0px，flex-wrap=wrap，条高 60px（两行）
+```
+
+截图：[游客提示条（桌面）](docs/screenshots/stage_c_guest_banner.png) ·
+[375px](docs/screenshots/stage_c_guest_banner_375.png) ·
+[点「注册正式账号」后](docs/screenshots/stage_c_guest_banner_register.png)
+
+**踩到的坑（值得记一笔）**：`next dev` 会给动态段路由 `app/api/[...path]` 现算一次
+static paths，这一步要 fork 一个 jest-worker 子进程。在受限环境里那子进程起不来时，
+`/api/*` 会整体 500 并在终端抛 `Failed to generate static paths ... Jest worker`，
+而 `GET /api/health` 有时又恰好能用——很容易被误判成「代理写错了」。判别方法：
+`next build && next start` 下同样的路径全绿，就说明是 dev 模式的 worker 问题，不是代码。
+本仓库验收 UI 行为时优先用生产构建（上面这份结果就是 `next start` 下跑的）。
+
+### 阶段 C 收尾：回归
+
+```
+npx playwright test（chromium / firefox / webkit / mobile-375）→ 37 passed（2.2m）
+web/scripts/verify_stage_c_guest.mjs                          → 20 passed
+```
+
+C-4 的改动对正式账号零影响：`GuestBanner` 在非游客身份下直接返回 `null`，
+`/me` 只在 `is_guest=1` 时多一个字段。
 
 ---
 

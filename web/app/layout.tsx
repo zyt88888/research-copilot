@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import Link from "next/link";
 import UserMenu from "../components/UserMenu";
+import GuestBanner from "../components/GuestBanner";
 
 export const metadata: Metadata = {
   description: "PDF 细粒度解析、抗幻觉 RAG、引用图谱、翻译、Copilot、Agent 闭环",
@@ -37,6 +38,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <div id="health" className="health">…</div>
           <UserMenu />
         </header>
+        {/* 游客才渲染；未登录或正式账号时返回 null，不占位 */}
+        <GuestBanner />
         <main>{children}</main>
         <script src="/health.js" defer />
       </body>

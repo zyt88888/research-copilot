@@ -67,3 +67,8 @@ web/tests/.auth/
 web/test-results/
 data/e2e/
 data/pw-*/
+
+# 阶段 C-4 游客提示条验收：独立数据目录与临时服务日志（跑完即弃）
+data/c4/
+data/reports/c4_*.log
+web/.next.bak/

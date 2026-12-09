@@ -137,7 +137,16 @@ def check_account(account: str = Query(..., min_length=3)):
 
 @router.get("/me")
 def me(user: dict = Depends(get_current_user)):
-    return {"user": auth.public_user(user)}
+    """当前用户。游客额外带一条 notice。
+
+    为什么 notice 要放这里而不是只放在 /guest 的响应里：游客登录后只要刷新
+    页面，登录时那份响应就没了，顶部提示条会凭空消失。文案必须由后端给
+    （提示词 4.6 要求前端不要硬编码保留时长），所以让 /me 每次都带上。
+    """
+    out: dict = {"user": auth.public_user(user)}
+    if int(user.get("is_guest") or 0):
+        out["notice"] = f"游客模式 · 数据仅保留 {GUEST_TTL_HOURS} 小时，退出即清除"
+    return out
 
 
 # ---------------------------------------------------------------- 验证码
