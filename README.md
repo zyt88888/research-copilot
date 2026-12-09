@@ -696,7 +696,8 @@ $ python scripts/migrate_add_users.py --owner demo@local --create --take-over-le
 - **短信通道**：需企业资质，个人主体无法完成模板报备。未配置时
   `GET /api/auth/channels` 返回 `sms:false`，前端手机号选项置灰，后端 400 明确报错。
 - **阶段 C（前端登录体验）**：C-0（同源）、C-1（`/login`）、C-2（守卫 / 401 拦截 /
-  用户菜单 / 设置页）、C-3（Playwright 登录夹具）、C-4（游客提示条）均已完成，见 6.12。
+  用户菜单 / 设置页）、C-3（Playwright 登录夹具）、C-4（游客提示条）、
+  C-5（375px 复核）均已完成，见 6.12。
 
 ## 6.12 阶段 C：前端登录体验
 
