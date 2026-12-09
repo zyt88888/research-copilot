@@ -690,9 +690,11 @@ $ python scripts/migrate_add_users.py --owner demo@local --create --take-over-le
 
 ### 尚未完成
 
-- **真实邮箱收码（4.11 第 10 条）**：需要一组真实 SMTP 授权码才能跑通端到端。
-  代码路径、纯文本 + HTML 双版邮件、发信失败的错误映射都已就绪并有单测覆盖，
-  但没有凭据就无法给出「真的收到邮件」的截图，这里如实标注为未完成。
+- **公网投递（4.11 第 10 条剩余部分）**：本地已跑到「后端真发信 → SMTP 真收信
+  → 从信里取码 → 注册成功并登录」，STARTTLS / AUTH / MIME 双版 / 错码反证全部
+  实测，见 6.13。**只差公网这一段**：QQ、163 能否真收到、会不会进垃圾箱，需要
+  一组真实授权码。配好 `SMTP_*` 后跑 `python scripts/accept_smtp_e2e.py --real`
+  即可补齐，代码路径无需改动。
 - **短信通道**：需企业资质，个人主体无法完成模板报备。未配置时
   `GET /api/auth/channels` 返回 `sms:false`，前端手机号选项置灰，后端 400 明确报错。
 - **阶段 C（前端登录体验）**：C-0（同源）、C-1（`/login`）、C-2（守卫 / 401 拦截 /
@@ -969,6 +971,90 @@ C-4 的改动对正式账号零影响：`GuestBanner` 在非游客身份下直�
 `proxy: { server: "direct://" }` **不行**——firefox/webkit 会把 `direct` 当代理
 主机名，直接 `NS_ERROR_UNKNOWN_PROXY_HOST`。删完之后整套从 2.2 分钟提速到 54 秒
 （原来每张页面都在等代理超时）。
+
+## 6.13 验证码邮件实测（4.11 第 10 条）
+
+提示词要的是「用真实邮箱收一次验证码完成注册」。手里没有 SMTP 授权码，所以把
+这件事拆成两段做实，而不是含糊过去：
+
+| 环节 | 覆盖方式 | 状态 |
+|---|---|---|
+| STARTTLS 握手 + AUTH 认证 | 本地自签证书 SMTP，后端仍走 `ssl.create_default_context()` 真实校验 | ✅ 实测 |
+| 完整 MIME：text + html 双版、主题、发件人、收件人 | 收下原始报文逐项断言 | ✅ 实测 |
+| 从信里取码 → 注册 → 登录 | 接口层与浏览器 UI 各跑一遍 | ✅ 实测 |
+| 错码被拒、同一码不能复用 | 反证，防止「注册成功」与「收到信」只是碰巧 | ✅ 实测 |
+| 公网投递：QQ / 163 是否真收到、会不会进垃圾箱 | 需要真实授权码 | ⏳ 待凭据 |
+
+`mailer.py` 一个字没改。自签证书通过 `SSL_CERT_FILE` 进信任库，所以跑的是真
+TLS、真认证，不是 mock。
+
+### 怎么跑
+
+```bash
+# 接口层全链路：脚本自己起 SMTP + 后端，跑完自动退
+cd backend && python scripts/accept_smtp_e2e.py
+
+# 浏览器层：点「获取验证码」→ 从 .eml 取码 → 填表 → 注册即登录
+pwsh scripts/run_smtp_ui.ps1 -Python <python>
+node web/scripts/verify_smtp_register.mjs
+
+# 有真实授权码后补最后一段
+SMTP_HOST=smtp.qq.com SMTP_PORT=465 SMTP_USER=you@qq.com SMTP_PASSWORD=<授权码> \
+  python scripts/accept_smtp_e2e.py --real
+```
+
+`backend/scripts/fake_smtp.py` 只实现 SMTP 里必需的四个命令（EHLO / STARTTLS /
+AUTH / DATA），一百多行，不引第三方包——项目对依赖的态度是能不加就不加，验收
+脚本也不该例外。
+
+### 接口层实测
+
+```
+[1] 通道探测        email=true sms=false sms_provider=null
+[2] 请求验证码      200 {ok:true, channel:"email", cooldown:60}  0.15s
+[3] SMTP 真收到信   001.eml 2323 字节
+    主题    【科研小助手】验证码 495718（5 分钟内有效）
+    发件人  =?utf-8?b?56eR56CU5bCP5Yqp5omL?= <no-reply@local.test>
+    收件人  smtp.e2e.1796820307@qq.com
+    组成    text/plain + text/html
+[4] 错码反证        400 验证码错误，还可尝试 4 次
+[5] 用信里的码注册  200 user.account=smtp.e2e...@qq.com role=teacher
+[6] 新账号直接登录  200
+[7] 同码换账号复用  400
+结果：17 passed / 0 failed
+```
+
+### 浏览器层实测（真实 Chromium）
+
+```
+[1] 落在注册 Tab，账号标签写明「仅支持邮箱」
+[2] 填 13800138000 → 红字「短信通道未开通，请改用邮箱注册」，
+    「获取验证码」禁用，占位符只提示邮箱
+[3] 换邮箱 → 提示「验证码已发送到邮箱，5 分钟内有效」，按钮进入倒计时
+[4] 从 003.eml 取到 371690
+[5] 填码 + 密码 + 身份 + 昵称 + 勾协议，提交按钮可点
+[6] 注册即登录：顶栏显示「SMTP 实测 / 教师」，落在 /
+[7] 邮件 HTML 版 706 字符、纯文本版含验证码
+结果：16 passed / 0 failed
+```
+
+截图：`docs/screenshots/stage_c_smtp_mail.png`（邮件原文，HTML 版渲染）、
+`stage_c_smtp_registered.png`（注册成功后的顶栏用户区）、
+`stage_c_smtp_phone_disabled.png`（手机号被拦住）。
+
+### 两个坑
+
+**一、EHLO 多行响应的最后一行必须用 `250 `（空格）收尾。** 我图省事全用了
+`250-`，客户端认定「后面还有一行」，一直等，直到 `SMTP_TIMEOUT` 秒后抛出
+`Connection unexpectedly closed: timed out`。最坑的是**服务端日志里一片安静**
+——它正处于「等下一个命令」的正常状态，看起来完全健康。同样的症状还有第二个
+来源：端口写死被上一次没退干净的进程占着，Windows 的 `SO_REUSEADDR` 让新进程
+「绑定成功」但连接落到旧进程，旧进程跑的还是修复前那版代码。所以验收脚本现在
+让系统分配端口（`serve(..., 0, ...)`），不再写死。
+
+**二、验收脚本要自己起带 SMTP 配置的后端。** 直接连已经在跑的 8000 没用——
+那个进程的 `SMTP_HOST` 是空的，`/api/auth/channels` 会如实返回 `email:false`。
+`run_smtp_ui.ps1` 用独立 `DATA_DIR`（`data/smtp_ui`）起一套，不碰演示库。
 
 ---
 
