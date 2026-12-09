@@ -79,5 +79,6 @@ web/.next.bak/
 data/smtp_e2e/
 data/smtp_ui/
 data/sla/
+data/demo/
 data/reports/sui_*.log
 data/reports/smtp_*
