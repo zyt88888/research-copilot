@@ -1218,6 +1218,26 @@ AUTH / DATA），一百多行，不引第三方包——项目对依赖的态度
 
 评分点与代码的对应关系（能力 → 页面 → 接口 → 代码 → 截图）见 [`docs/评分映射.md`](docs/评分映射.md)；技术文档见 [`docs/科研小助手_技术文档.pdf`](docs/科研小助手_技术文档.pdf)（23 页，含架构图、AI 选型理由、集成方式、优化策略与创新点）。
 
+### 7.0 本地跑起来看（演示账号）
+
+```bash
+# 1) 后端：用演示数据副本，不碰 data/app.db
+cd backend
+DATA_DIR=../data/demo DB_PATH=../data/demo/app.db \
+  python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+# 2) 前端：同源代理，必须告诉它后端在哪
+cd web
+BACKEND_INTERNAL=http://127.0.0.1:8000 npm run build
+BACKEND_INTERNAL=http://127.0.0.1:8000 npx next start -p 3100
+```
+
+打开 <http://127.0.0.1:3100/login>，账号 `demo@local` / 密码 `Demo1234!`
+（**仅本地演示**，不要用于任何公网部署）。`data/demo` 是 `data/app.db` 的副本，
+用 `migrate_add_users.py --owner demo@local --create --take-over-legacy` 把
+23 篇存量挂到该账号；跑坏了删掉整个目录重建即可。PDF 与缩略图需要一并从
+`data/uploads`、`data/thumbnails` 复制过去，否则「阅读原文」会 404。
+
 ### 7.1 界面截图（演示库 23 篇）
 
 | 文库（去重 + 扫描件标记） | 问答（证据溯源） |
