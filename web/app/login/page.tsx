@@ -1,0 +1,636 @@
+"use client";
+/**
+ * 登录 / 注册页。
+ *
+ * 三件事值得先说清楚，都是踩过之后才写对的：
+ *
+ * 1) `next` 参数必须校验。`/login?next=//evil.com` 这种协议相对 URL 会让
+ *    浏览器跳到外站，是标准的开放重定向。只接受以单个 `/` 开头的站内路径。
+ *
+ * 2) 两个 Tab 共用同一个 `account` 状态。用户在登录页填了账号、发现没注册、
+ *    切到注册页，账号应该还在——否则要重敲一遍，是最容易被骂的细节。
+ *
+ * 3) 倒计时的 interval 必须在卸载/重发时清掉。定时器泄漏在这里的表现是
+ *    「切到注册页再切回来，倒计时数字乱跳」。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { apiJson, errorMessage } from "../../lib/http";
+import {
+  detectAccountType,
+  ROLE_OPTIONS,
+  strength,
+  validatePassword,
+} from "../../lib/password";
+import "./auth.css";
+
+type Mode = "login" | "register";
+type Channels = { email: boolean; sms: boolean; sms_provider?: string | null };
+
+const COUNTDOWN_SECONDS = 60;
+
+export default function LoginPage() {
+  const [mode, setMode] = useState<Mode>("login");
+  const [next, setNext] = useState("/");
+  const [channels, setChannels] = useState<Channels>({ email: false, sms: false });
+
+  // 两个 Tab 共享，切 Tab 不清空
+  const [account, setAccount] = useState("");
+
+  useEffect(() => {
+    // 只接受站内路径，挡掉 //evil.com 这类协议相对地址
+    const raw = new URLSearchParams(window.location.search).get("next") || "/";
+    setNext(raw.startsWith("/") && !raw.startsWith("//") ? raw : "/");
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    apiJson<Channels>("/api/auth/channels")
+      .then((c) => { if (alive) setChannels(c); })
+      .catch(() => { /* 拿不到就按「都不可用」处理，获取验证码时会给出原因 */ });
+    return () => { alive = false; };
+  }, []);
+
+  const go = useCallback((target: string) => {
+    // replace 而不是 push：登录页不该留在后退历史里
+    window.location.replace(target || "/");
+  }, []);
+
+  return (
+    <div className="auth-shell">
+      <aside className="auth-brand">
+        <div className="auth-brand-logo">
+          <span className="dot-mark">🔬</span>
+          <span>科研小助手</span>
+        </div>
+        <h1>
+          把一篇 PDF，<br />
+          读成一张<em>可追溯</em>的知识网
+        </h1>
+        <p className="lead">
+          细粒度解析、抗幻觉问答、引用图谱、跨版本比对——每个结论都能点回到原文的那一段。
+        </p>
+        <ul className="auth-points">
+          <li>按页、按段落切分，回答永远带出处</li>
+          <li>引用关系自动成图，顺着脉络找上下游工作</li>
+          <li>你的文库只有你能看到，别人的论文 ID 一律 404</li>
+        </ul>
+        <div className="auth-foot">本地优先 · 数据不离开你的账号</div>
+      </aside>
+
+      <section className="auth-panel">
+        <div className="auth-card">
+          <div className="auth-mobile-brand">
+            <span className="dot-mark">🔬</span>
+            <span>科研小助手</span>
+          </div>
+
+          <div className="auth-tabs" role="tablist" aria-label="登录或注册">
+            <button
+              role="tab"
+              aria-selected={mode === "login"}
+              data-active={mode === "login"}
+              onClick={() => setMode("login")}
+            >
+              登录
+            </button>
+            <button
+              role="tab"
+              aria-selected={mode === "register"}
+              data-active={mode === "register"}
+              onClick={() => setMode("register")}
+            >
+              注册
+            </button>
+          </div>
+
+          {mode === "login" ? (
+            <LoginForm
+              account={account}
+              setAccount={setAccount}
+              next={next}
+              go={go}
+              onNeedRegister={() => setMode("register")}
+            />
+          ) : (
+            <RegisterForm
+              account={account}
+              setAccount={setAccount}
+              channels={channels}
+              next={next}
+              go={go}
+              onNeedLogin={() => setMode("login")}
+            />
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/* ============================== 登录 ============================== */
+
+function LoginForm({
+  account, setAccount, next, go, onNeedRegister,
+}: {
+  account: string;
+  setAccount: (v: string) => void;
+  next: string;
+  go: (t: string) => void;
+  onNeedRegister: () => void;
+}) {
+  const [password, setPassword] = useState("");
+  const [showPw, setShowPw] = useState(false);
+  const [remember, setRemember] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [guestLoading, setGuestLoading] = useState(false);
+  const [err, setErr] = useState("");
+  const [fieldErr, setFieldErr] = useState<{ account?: string; password?: string }>({});
+
+  const type = detectAccountType(account);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (submitting) return;
+    const fe: typeof fieldErr = {};
+    if (!account.trim()) fe.account = "请输入邮箱或手机号";
+    if (!password) fe.password = "请输入密码";
+    setFieldErr(fe);
+    setErr("");
+    if (Object.keys(fe).length) return;
+
+    setSubmitting(true);
+    try {
+      await apiJson("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ account: account.trim(), password, remember }),
+      });
+      go(next);
+    } catch (e) {
+      // 429 是账号级/ IP 级锁定，提示里已经带了「15 分钟后再试」
+      setErr(errorMessage(e));
+      setSubmitting(false);
+    }
+  }
+
+  async function asGuest() {
+    if (guestLoading) return;
+    setGuestLoading(true);
+    setErr("");
+    try {
+      await apiJson("/api/auth/guest", { method: "POST" });
+      go(next);
+    } catch (e) {
+      setErr(errorMessage(e));
+      setGuestLoading(false);
+    }
+  }
+
+  return (
+    <form className="auth-form" onSubmit={submit} noValidate>
+      {err && <div className="auth-banner" role="alert">{err}</div>}
+
+      <div className="auth-field">
+        <label className="auth-label" htmlFor="login-account">
+          账号
+          {type !== "unknown" && (
+            <span className="hint">{type === "phone" ? "手机号" : "邮箱"}</span>
+          )}
+        </label>
+        <div className="auth-input-wrap">
+          <input
+            id="login-account"
+            className="auth-input"
+            type="text"
+            inputMode="email"
+            autoComplete="username"
+            placeholder="邮箱或手机号"
+            value={account}
+            aria-invalid={!!fieldErr.account}
+            onChange={(e) => {
+              setAccount(e.target.value);
+              if (fieldErr.account) setFieldErr({ ...fieldErr, account: undefined });
+            }}
+          />
+        </div>
+        {fieldErr.account && <div className="auth-msg err">{fieldErr.account}</div>}
+      </div>
+
+      <div className="auth-field">
+        <label className="auth-label" htmlFor="login-password">密码</label>
+        <div className="auth-input-wrap">
+          <input
+            id="login-password"
+            className="auth-input"
+            style={{ paddingRight: 56 }}
+            type={showPw ? "text" : "password"}
+            autoComplete="current-password"
+            placeholder="请输入密码"
+            value={password}
+            aria-invalid={!!fieldErr.password}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (fieldErr.password) setFieldErr({ ...fieldErr, password: undefined });
+            }}
+          />
+          <button
+            type="button"
+            className="auth-eye"
+            onClick={() => setShowPw((v) => !v)}
+            aria-label={showPw ? "隐藏密码" : "显示密码"}
+          >
+            {showPw ? "隐藏" : "显示"}
+          </button>
+        </div>
+        {fieldErr.password && <div className="auth-msg err">{fieldErr.password}</div>}
+      </div>
+
+      <div className="auth-row">
+        <label className="auth-check">
+          <input
+            type="checkbox"
+            checked={remember}
+            onChange={(e) => setRemember(e.target.checked)}
+          />
+          <span>记住我</span>
+        </label>
+      </div>
+
+      <button className="auth-submit" type="submit" disabled={submitting}>
+        {submitting && <span className="auth-spinner" />}
+        {submitting ? "登录中…" : "登录"}
+      </button>
+
+      <div className="auth-divider">或</div>
+
+      <button
+        className="auth-submit ghost"
+        type="button"
+        onClick={asGuest}
+        disabled={guestLoading}
+      >
+        {guestLoading ? "正在进入…" : "游客登录"}
+      </button>
+      <div className="auth-msg" style={{ justifyContent: "center" }}>
+        游客数据仅保留 24 小时，退出即清除
+      </div>
+
+      <div className="auth-alt" style={{ marginTop: 4 }}>
+        还没有账号？
+        <button type="button" onClick={onNeedRegister}>去注册</button>
+      </div>
+    </form>
+  );
+}
+
+/* ============================== 注册 ============================== */
+
+function RegisterForm({
+  account, setAccount, channels, next, go, onNeedLogin,
+}: {
+  account: string;
+  setAccount: (v: string) => void;
+  channels: Channels;
+  next: string;
+  go: (t: string) => void;
+  onNeedLogin: () => void;
+}) {
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [showPw, setShowPw] = useState(false);
+  const [role, setRole] = useState<string>("student");
+  const [displayName, setDisplayName] = useState("");
+  const [agreed, setAgreed] = useState(false);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [countdown, setCountdown] = useState(0);
+  const [codeMsg, setCodeMsg] = useState("");
+  const [codeErr, setCodeErr] = useState("");
+  const [err, setErr] = useState("");
+  const [fieldErr, setFieldErr] = useState<{ account?: string; code?: string; password?: string; confirm?: string; agree?: string }>({});
+
+  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const clearTimer = () => {
+    if (timer.current) {
+      clearInterval(timer.current);
+      timer.current = null;
+    }
+  };
+  useEffect(() => clearTimer, []);
+
+  const startCountdown = (seconds: number) => {
+    clearTimer();
+    setCountdown(seconds);
+    timer.current = setInterval(() => {
+      setCountdown((s) => {
+        if (s <= 1) {
+          clearTimer();
+          return 0;
+        }
+        return s - 1;
+      });
+    }, 1000);
+  };
+
+  const type = detectAccountType(account);
+  const pw = useMemo(() => strength(password), [password]);
+  const pwCheck = useMemo(() => validatePassword(password), [password]);
+
+  // 手机号通道没开通时，明确告诉用户为什么不能填手机号
+  const smsBlocked = type === "phone" && !channels.sms;
+  const channelLabel = type === "phone" ? "短信" : "邮箱";
+
+  async function sendCode() {
+    if (sending || countdown > 0) return;
+    setCodeErr("");
+    setCodeMsg("");
+    if (type === "unknown") {
+      setCodeErr("请先填写正确的邮箱或手机号");
+      return;
+    }
+    if (smsBlocked) {
+      setCodeErr("短信通道未开通，请使用邮箱注册");
+      return;
+    }
+    setSending(true);
+    try {
+      const r = await apiJson<{ ok: boolean; channel: string; cooldown: number }>(
+        "/api/auth/verify/send",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ account: account.trim(), purpose: "register" }),
+        },
+      );
+      startCountdown(r.cooldown || COUNTDOWN_SECONDS);
+      setCodeMsg(
+        `验证码已发送到${r.channel === "phone" ? "手机" : "邮箱"}，5 分钟内有效`,
+      );
+    } catch (e) {
+      setCodeErr(errorMessage(e));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (submitting) return;
+    const fe: typeof fieldErr = {};
+    if (!account.trim()) fe.account = "请输入邮箱或手机号";
+    if (!code.trim()) fe.code = "请先完成验证码";
+    if (!pwCheck.ok) fe.password = pwCheck.reason;
+    if (password !== confirm) fe.confirm = "两次输入的密码不一致";
+    if (!agreed) fe.agree = "请先阅读并同意服务条款";
+    setFieldErr(fe);
+    setErr("");
+    if (Object.keys(fe).length) return;
+
+    setSubmitting(true);
+    try {
+      await apiJson("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          account: account.trim(),
+          code: code.trim(),
+          password,
+          role,
+          display_name: displayName.trim(),
+          phone: type === "phone" ? account.trim() : null,
+        }),
+      });
+      // 后端注册即种会话，直接进站，不回登录页
+      go(next);
+    } catch (e) {
+      const msg = errorMessage(e);
+      setErr(msg);
+      if (msg.includes("已注册")) {
+        setFieldErr({ account: "该账号已注册，请直接登录" });
+      }
+      setSubmitting(false);
+    }
+  }
+
+  const codeDisabled = !code.trim();
+  const canSubmit = !submitting && !codeDisabled && pwCheck.ok && password === confirm;
+
+  return (
+    <form className="auth-form" onSubmit={submit} noValidate>
+      {/* 本地开发常常没配 SMTP。与其让用户填完表单才收到 503，
+          不如一进来就说清楚——这条只在两个通道都没配时出现。 */}
+      {!channels.email && !channels.sms && (
+        <div className="auth-banner info">
+          当前环境未配置邮件 / 短信服务，暂时无法获取验证码。
+        </div>
+      )}
+      {err && <div className="auth-banner" role="alert">{err}</div>}
+
+      <div className="auth-field">
+        <label className="auth-label" htmlFor="reg-account">
+          账号
+          <span className="hint">
+            {channels.sms ? "邮箱或手机号" : "仅支持邮箱"}
+          </span>
+        </label>
+        <div className="auth-input-wrap">
+          <input
+            id="reg-account"
+            className="auth-input"
+            type="text"
+            inputMode="email"
+            autoComplete="username"
+            placeholder={channels.sms ? "you@example.com 或 手机号" : "you@example.com"}
+            value={account}
+            aria-invalid={!!fieldErr.account}
+            onChange={(e) => {
+              setAccount(e.target.value);
+              setCodeMsg("");
+              setCodeErr("");
+              if (fieldErr.account) setFieldErr({ ...fieldErr, account: undefined });
+            }}
+          />
+        </div>
+        {smsBlocked && (
+          <div className="auth-msg warn">短信通道未开通，请改用邮箱注册</div>
+        )}
+        {fieldErr.account && <div className="auth-msg err">{fieldErr.account}</div>}
+      </div>
+
+      <div className="auth-field">
+        <label className="auth-label" htmlFor="reg-code">
+          验证码
+          <span className="hint">{channelLabel}</span>
+        </label>
+        <div className="auth-input-wrap">
+          <input
+            id="reg-code"
+            className="auth-input"
+            style={{ paddingRight: 118, letterSpacing: "0.16em" }}
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            placeholder="6 位数字"
+            value={code}
+            aria-invalid={!!fieldErr.code}
+            onChange={(e) => {
+              setCode(e.target.value.replace(/\D/g, "").slice(0, 6));
+              if (fieldErr.code) setFieldErr({ ...fieldErr, code: undefined });
+            }}
+          />
+          <button
+            type="button"
+            className="auth-inline-btn"
+            onClick={sendCode}
+            disabled={sending || countdown > 0 || smsBlocked}
+          >
+            {sending ? "发送中…" : countdown > 0 ? `${countdown}s 后重发` : "获取验证码"}
+          </button>
+        </div>
+        {codeErr && <div className="auth-msg err">{codeErr}</div>}
+        {!codeErr && codeMsg && <div className="auth-msg ok">{codeMsg}</div>}
+        {fieldErr.code && <div className="auth-msg err">{fieldErr.code}</div>}
+      </div>
+
+      <div className="auth-field">
+        <label className="auth-label" htmlFor="reg-password">
+          密码
+          <span className="hint">8-32 位，字母 / 数字 / 符号 至少两类</span>
+        </label>
+        <div className="auth-input-wrap">
+          <input
+            id="reg-password"
+            className="auth-input"
+            style={{ paddingRight: 56 }}
+            type={showPw ? "text" : "password"}
+            autoComplete="new-password"
+            placeholder="设置登录密码"
+            value={password}
+            aria-invalid={!!fieldErr.password}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (fieldErr.password) setFieldErr({ ...fieldErr, password: undefined });
+            }}
+          />
+          <button
+            type="button"
+            className="auth-eye"
+            onClick={() => setShowPw((v) => !v)}
+            aria-label={showPw ? "隐藏密码" : "显示密码"}
+          >
+            {showPw ? "隐藏" : "显示"}
+          </button>
+        </div>
+
+        <div className="auth-strength" aria-live="polite">
+          <span className={`dot ${pw.letters ? "on" : ""}`} title="字母" />
+          <span className={`dot ${pw.digits ? "on" : ""}`} title="数字" />
+          <span className={`dot ${pw.symbols ? "on" : ""}`} title="符号" />
+          <span className="auth-strength-text">
+            {password
+              ? pw.classes >= 2
+                ? pwCheck.ok
+                  ? "可以提交"
+                  : pwCheck.reason
+                : "还差一类字符"
+              : "字母 / 数字 / 符号，亮两个即可"}
+          </span>
+        </div>
+        {fieldErr.password && <div className="auth-msg err">{fieldErr.password}</div>}
+      </div>
+
+      <div className="auth-field">
+        <label className="auth-label" htmlFor="reg-confirm">确认密码</label>
+        <div className="auth-input-wrap">
+          <input
+            id="reg-confirm"
+            className="auth-input"
+            type={showPw ? "text" : "password"}
+            autoComplete="new-password"
+            placeholder="再输入一次"
+            value={confirm}
+            aria-invalid={!!fieldErr.confirm}
+            onChange={(e) => {
+              setConfirm(e.target.value);
+              if (fieldErr.confirm) setFieldErr({ ...fieldErr, confirm: undefined });
+            }}
+          />
+        </div>
+        {confirm && confirm !== password && (
+          <div className="auth-msg err">两次输入的密码不一致</div>
+        )}
+        {fieldErr.confirm && <div className="auth-msg err">{fieldErr.confirm}</div>}
+      </div>
+
+      <div className="auth-field">
+        <span className="auth-label">身份<span className="hint">用于界面措辞，不影响权限</span></span>
+        <div className="auth-roles" role="radiogroup" aria-label="身份">
+          {ROLE_OPTIONS.map((r) => (
+            <button
+              key={r.value}
+              type="button"
+              role="radio"
+              aria-checked={role === r.value}
+              data-active={role === r.value}
+              onClick={() => setRole(r.value)}
+            >
+              {r.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="auth-field">
+        <label className="auth-label" htmlFor="reg-name">
+          昵称<span className="hint">可选</span>
+        </label>
+        <div className="auth-input-wrap">
+          <input
+            id="reg-name"
+            className="auth-input"
+            type="text"
+            autoComplete="nickname"
+            placeholder="怎么称呼你"
+            maxLength={24}
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+          />
+        </div>
+      </div>
+
+      <div className="auth-field">
+        <label className="auth-check">
+          <input
+            type="checkbox"
+            checked={agreed}
+            onChange={(e) => {
+              setAgreed(e.target.checked);
+              if (fieldErr.agree) setFieldErr({ ...fieldErr, agree: undefined });
+            }}
+          />
+          <span>我已阅读并同意服务条款与隐私说明</span>
+        </label>
+        {fieldErr.agree && <div className="auth-msg err">{fieldErr.agree}</div>}
+      </div>
+
+      <button className="auth-submit" type="submit" disabled={!canSubmit}>
+        {submitting && <span className="auth-spinner" />}
+        {submitting ? "正在创建…" : "注册并登录"}
+      </button>
+      {codeDisabled && (
+        <div className="auth-msg" style={{ justifyContent: "center" }}>
+          请先完成验证码
+        </div>
+      )}
+
+      <div className="auth-alt">
+        已经有账号了？
+        <button type="button" onClick={onNeedLogin}>直接登录</button>
+      </div>
+    </form>
+  );
+}

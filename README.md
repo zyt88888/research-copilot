@@ -694,9 +694,129 @@ $ python scripts/migrate_add_users.py --owner demo@local --create --take-over-le
   但没有凭据就无法给出「真的收到邮件」的截图，这里如实标注为未完成。
 - **短信通道**：需企业资质，个人主体无法完成模板报备。未配置时
   `GET /api/auth/channels` 返回 `sms:false`，前端手机号选项置灰，后端 400 明确报错。
-- **阶段 C（前端登录体验）**：`/login` 分栏页、`middleware.ts` 守卫、
-  `web/lib/http.ts` 的 401 拦截、用户菜单与游客提示条尚未开始。
-  当前后端已就绪，前端仍按旧方式直接调用接口，会在无 cookie 时收到 401。
+- **阶段 C（前端登录体验）**：C-0（前后端同源）与 C-1（`/login` 分栏页）已完成，
+  见 6.12；`middleware.ts` 守卫、401 拦截、用户菜单与游客提示条尚未开始。
+
+## 6.12 阶段 C：前端登录体验
+
+### C-0 同源：不先做这一步，登录页写了也是假的
+
+阶段 B 的会话 token 只活在 httpOnly cookie 里，属性 `SameSite=Lax`。而浏览器
+判定「同站」看的是 registrable domain，**不看端口**——所以前端在
+`localhost:3000`、后端在 `127.0.0.1:8000` 时，这是跨站请求，Lax 不发送 cookie。
+
+症状很容易被误判成「后端没存住会话」：登录接口返回 200，紧接着
+`GET /api/auth/me` 401。实测复现（真实 Chromium，页面在 `localhost:3100`）：
+
+```
+同源   fetch /api/auth/me                    → 200
+跨站   fetch http://127.0.0.1:8000/api/auth/me → 401   ← 旧架构的症状
+```
+
+**做法**：新增 `web/app/api/[...path]/route.ts`，把所有 `/api/*` 原样转发给后端，
+浏览器只看到 `localhost:3100` 这一个源。三处细节不是可选项：
+
+| 细节 | 不这么做会怎样 |
+|---|---|
+| 透传 `upstream.body` 而不是 `await upstream.text()` | SSE 被整体缓冲，进度条卡住、逐字输出一次性出现 |
+| `getSetCookie()` 逐条 append | 多条 `Set-Cookie` 被合并成一条，登录 cookie 丢失 |
+| 删除 `content-encoding` / `content-length` | 响应已被 undici 解压，长度对不上，浏览器解析失败 |
+
+**没有用 `next.config.js` 的 rewrites**：实测它会把 `text/event-stream` 整体缓冲
+（`app/api/agent/run/route.ts` 当初就是为绕开这一点单独写的，现已合并进 catch-all）。
+旧的 `/api/backend/:path*` 前缀一并去掉，`public/health.js` 改走 `/api/health`。
+
+**46 处调用点一行没改**。`lib/apiBase.ts` 改成恒返回 `""`，`${apiBase()}/api/x`
+自然变成 `/api/x`。逐处去改反而是最容易出错的做法——`<img src>`（封面、figure）、
+`<a href>`（PDF 原文、导出 md/html）这些不走 `fetch` 的地方恰恰是最容易漏、
+且漏了就 401 的（图片全白、点开报错）。分布：
+
+| 通道 | 处数 | 同源后是否自动带 cookie |
+|---|---|---|
+| 裸 `fetch` | 37 | 是（默认 `same-origin`） |
+| `<img src>` | 3 | 是（子资源同源） |
+| `<a href>` | 4 | 是 |
+| `lib/http.ts` 封装内部 | 2 | 是（另显式设了 `credentials:"include"` 兜底跨域部署） |
+
+**代价（如实记录）**：请求经 Node 中转一次，后端看到的 `request.client.host`
+统一是 `127.0.0.1`，按 IP 的限流（验证码每小时 10 条）在开发环境会把所有本机
+用户算成同一个。生产应在 nginx 层设置 `X-Forwarded-For` 并让后端信任该头。
+
+验收脚本 `backend/scripts/accept_stage_c_proxy.py`，**18/18 通过**，覆盖健康检查、
+`Set-Cookie` 四项属性、上传（multipart 流式）、PDF 下载、导出、图片、SSE 逐帧：
+
+```
+Set-Cookie: rc_session=…; HttpOnly; Max-Age=604800; Path=/; SameSite=lax
+上传 109KB → 200，6.3s
+/pdf     200 application/pdf 112084 bytes  disposition="1409.3215.pdf"
+缩略图    200 image/png 751615 bytes
+SSE      首帧 +0.045s（整段任务 1.1s 才结束）→ 逐帧透传
+```
+
+真实浏览器侧另测（`document.cookie` 与 cookie 归属，这两条 curl 证明不了）：
+
+```
+document.cookie = ""                                     ← httpOnly 生效
+浏览器 cookie: rc_session domain=localhost httpOnly=true sameSite=Lax
+```
+
+### C-1 登录页
+
+`web/app/login/page.tsx` + `auth.css`，不引入任何 UI 组件库，复用 `globals.css`
+的 CSS 变量。左侧深色渐变 + 网格 + 光斑（纯 CSS，无图片），右侧 16px 圆角卡片。
+
+几个不显眼但影响体验的处理：
+
+- **Tab 共用同一个 `account` 状态**：在登录页填了账号发现没注册、切到注册页，
+  账号还在。这是最容易被骂的细节。
+- **`next` 参数校验**：只接受以单个 `/` 开头的站内路径。`?next=//evil.com` 是
+  协议相对 URL，不校验就是开放重定向。
+- **登录页要覆盖全局 `main` 的样式**：`globals.css` 给 `main` 设了
+  `padding:28px; max-width:1440px`（正文页需要），不重置的话登录页四周会留一圈
+  浅色边、左栏也贴不到屏幕边缘。
+- **隐藏顶栏用 `:has()`**：`body:has(.auth-shell) .topbar { display:none }` 在 CSS
+  解析阶段就生效，比「挂载后再给 body 加 class」少一次首屏闪烁。
+- **本地没配 SMTP 时提前说**：两个通道都没配就显示「暂时无法获取验证码」，
+  而不是让用户填完整张表才收到 503。
+
+**密码规则前端复制了一份**（`web/lib/password.ts`），与 `backend/app/auth.py` 的
+`ALLOWED / CLASSES / _WEAK` 逐条对应。理由是强度提示必须每次按键就有反馈，
+但判定标准不能各写各的——后端仍是唯一权威，前端只用于即时提示与按钮禁用。
+
+实测（真实 Chromium 点击、真实提交、真实跳转，23/23 通过）：
+
+```
+[1] 桌面 1440×900   左右两栏 718.6px / 665.4px，顶栏已隐藏
+[2] Tab 切换        切到注册后账号仍在（keep@example.com）
+[3] 密码三点        "abc"→1 点  "abc123"→2 点  "abc123!"→3 点
+[4] 4.11 第 6 条    abc12345 可点 / abcdefg! 可点
+                    12345678 禁用（还差一类字符）
+                    abc123@x 禁用（只能使用字母、数字和 ! . , ? 四种符号）
+                    ab1! 禁用（还差 4 位）/ password 禁用
+[5] 验证码前置      空账号点获取 → 「请先填写正确的邮箱或手机号」
+[6] 375×667        横向溢出 0px，左栏隐藏，卡片内显示品牌头
+[7] 登录失败        「账号或密码错误」，贴在表单内，不是 alert
+[8] 注册            /login → /，/api/auth/me 200（注册即登录，不回登录页）
+[9] httpOnly        document.cookie 里没有会话 token
+```
+
+截图：[桌面登录](docs/screenshots/stage_c_login_desktop.png) ·
+[桌面注册](docs/screenshots/stage_c_register_desktop.png) ·
+[注册页密码提示](docs/screenshots/stage_c_register_weak.png) ·
+[375px 登录](docs/screenshots/stage_c_login_375.png) ·
+[375px 注册](docs/screenshots/stage_c_register_375.png)
+
+### 阶段 C 遗留（C-2 / C-3）
+
+- `middleware.ts` 路由守卫、`lib/http.ts` 的 401 → `/login?next=` 拦截、顶部
+  用户菜单、游客黄条与登出清理尚未开始。
+- **Playwright 基线是红的，且不是本轮改坏的**：`web/tests/` 的 36 条用例里
+  24 条失败，原因是它们**没有任何登录步骤**（`grep login|guest|auth` 无结果），
+  而阶段 B 已让 `/api/papers` 必须鉴权 → `.paper-row` 永远不出现。通过的 12 条
+  都是不依赖论文数据的断言（顶栏、上传入口、focus）。修法是给用例加登录夹具
+  （用 API 注册并保存 cookie state），与 C-2 的守卫一起做。
+
+---
 
 ## 7. 演示
 
