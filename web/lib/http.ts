@@ -18,6 +18,27 @@ export class HttpError extends Error {
   }
 }
 
+/**
+ * 401 → 跳登录页。
+ *
+ * 三个约束，缺一个就会出问题：
+ * 1) **已经在 /login 就不跳**。登录接口密码错时也返回 401，不判断会自己跳自己，
+ *    页面直接变成刷新循环，用户看不到「账号或密码错误」。
+ * 2) **并发只跳一次**。首屏常常同时打 5-6 个接口，全部 401 时会有 5-6 个
+ *    `location.replace` 抢着执行，`next` 参数可能被后到的覆盖成别的路径。
+ * 3) **用 replace 不用 assign**。否则用户按后退会回到刚才那个已失效的页面，
+ *    又被弹回登录页，像卡住了。
+ */
+let redirectingToLogin = false;
+
+function redirectToLogin(): void {
+  if (typeof window === "undefined" || redirectingToLogin) return;
+  const here = window.location.pathname + window.location.search;
+  if (here.startsWith("/login")) return;
+  redirectingToLogin = true;
+  window.location.replace(`/login?next=${encodeURIComponent(here)}`);
+}
+
 export async function apiFetch(
   pathOrUrl: string,
   init: RequestInit = {},
@@ -30,7 +51,7 @@ export async function apiFetch(
   const forward = () => ctrl.abort();
   init.signal?.addEventListener("abort", forward, { once: true });
   try {
-    return await fetch(url, {
+    const res = await fetch(url, {
       ...init,
       signal: ctrl.signal,
       cache: init.cache ?? "no-store",
@@ -39,6 +60,9 @@ export async function apiFetch(
       // 「前端与后端不同域名」的部署；同源时它不会带来任何副作用。
       credentials: init.credentials ?? "include",
     });
+    // 会话失效统一收口在这里，而不是让每个页面各写一遍
+    if (res.status === 401) redirectToLogin();
+    return res;
   } catch (e) {
     if (ctrl.signal.aborted) {
       throw new HttpError("请求超时，仍在后台处理，可稍后回来查看", 0, true);

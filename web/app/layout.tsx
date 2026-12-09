@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import Link from "next/link";
+import UserMenu from "../components/UserMenu";
 
 export const metadata: Metadata = {
   description: "PDF 细粒度解析、抗幻觉 RAG、引用图谱、翻译、Copilot、Agent 闭环",
@@ -34,6 +35,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             ))}
           </nav>
           <div id="health" className="health">…</div>
+          <UserMenu />
         </header>
         <main>{children}</main>
         <script src="/health.js" defer />

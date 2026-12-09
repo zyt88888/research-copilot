@@ -61,3 +61,9 @@ backend/.env
 *.swo
 .DS_Store
 Thumbs.db
+
+# Playwright：登录态含会话 token，绝不能入库；测试数据与产物跑完即弃
+web/tests/.auth/
+web/test-results/
+data/e2e/
+data/pw-*/

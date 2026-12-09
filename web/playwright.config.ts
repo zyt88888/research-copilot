@@ -1,6 +1,11 @@
 import { defineConfig, devices } from "@playwright/test";
 import path from "path";
 
+/** 登录态文件，由 tests/auth.setup.ts 写入，各 project 复用。 */
+const AUTH_STATE = path.resolve(__dirname, "tests/.auth/user.json");
+/** 测试专用数据目录：不碰演示库 data/app.db。 */
+const E2E_DATA_DIR = path.resolve(__dirname, "../data/e2e");
+
 /**
  * 浏览器兼容冒烟：四个 project 覆盖三内核 + 375px 窄屏。
  *
@@ -33,12 +38,32 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   projects: [
-    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    { name: "firefox", use: { ...devices["Desktop Firefox"] } },
-    { name: "webkit", use: { ...devices["Desktop Safari"] } },
+    // 先跑一次登录，把会话 cookie 存进 tests/.auth/user.json。
+    // 阶段 B 之后所有业务接口都要鉴权，没有这一步后面 4 个 project 全是 401。
+    { name: "setup", testMatch: /auth\.setup\.ts/ },
+    {
+      name: "chromium",
+      use: { ...devices["Desktop Chrome"], storageState: AUTH_STATE },
+      dependencies: ["setup"],
+    },
+    {
+      name: "firefox",
+      use: { ...devices["Desktop Firefox"], storageState: AUTH_STATE },
+      dependencies: ["setup"],
+    },
+    {
+      name: "webkit",
+      use: { ...devices["Desktop Safari"], storageState: AUTH_STATE },
+      dependencies: ["setup"],
+    },
     {
       name: "mobile-375",
-      use: { ...devices["iPhone SE"], viewport: { width: 375, height: 812 } },
+      use: {
+        ...devices["iPhone SE"],
+        viewport: { width: 375, height: 812 },
+        storageState: AUTH_STATE,
+      },
+      dependencies: ["setup"],
     },
   ],
   // 冒烟的断言不只看「前端能渲染」，还要「列表非空」——首页的论文来自
@@ -73,6 +98,10 @@ export default defineConfig({
         CORS_ORIGINS:
           "http://localhost:3000,http://127.0.0.1:3000," +
           "http://localhost:3100,http://127.0.0.1:3100",
+        // 测试用独立数据目录：用例会上传论文、建账号，不能让演示库变脏。
+        // 注意 reuseExistingServer=true 时若你已手动起过后端（指向演示库），
+        // 这里不会生效——auth.setup.ts 的报错信息会提示这一点。
+        DATA_DIR: E2E_DATA_DIR,
       },
     },
   ],

@@ -17,6 +17,9 @@ param(
     [string]$Grep = "",
     [int]$Workers = 1,
     [string]$Python = "python",
+    # 测试专用数据目录。用例要建账号、上传论文，不能写进演示库 data\app.db。
+    # 必须与 web/tests/auth.setup.ts 里的 DATA_DIR 指同一个目录。
+    [string]$DataDir = "",
     [switch]$KeepServers,
     [switch]$NoStart              # 服务已在跑，只跑测试
 )
@@ -30,6 +33,11 @@ $Web = Join-Path $Repo "web"
 $Backend = Join-Path $Repo "backend"
 $Logs = Join-Path $Repo "data\reports"
 New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+
+# 让 Playwright 的 auth.setup.ts 用同一个解释器去调迁移脚本。
+# 不设的话它会自己找 PATH 里的 python，可能与这里起的后端不是同一个
+# （本机就有 Python 3.10 没装 argon2、3.13 装了的情况）。
+$env:PYTHON = $Python
 
 function Write-Step($msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }
 function Fail($msg) { Write-Host "[失败] $msg" -ForegroundColor Red; exit 1 }
@@ -91,6 +99,11 @@ try {
         if (-not (Test-Url "http://127.0.0.1:8000/api/health")) {
             # 前端跑在 3100，后端默认只放行 3000；子进程继承这个环境变量
             $env:CORS_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3100,http://127.0.0.1:3100"
+            # 独立数据目录：用例会上传论文、建账号，写进演示库就脏了
+            if (-not $DataDir) { $DataDir = Join-Path $Repo "data\e2e" }
+            New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+            $env:DATA_DIR = $DataDir
+            Write-Host "数据目录：$DataDir"
             $procs += Start-Hidden -FilePath $Python `
                 -Arguments @("-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000") `
                 -WorkDir $Backend `

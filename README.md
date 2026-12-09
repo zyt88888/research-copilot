@@ -463,7 +463,7 @@ npm run build                                        # 11 个页面构建通过
 
 **检索质量硬约束**：`store.hybrid_search` 为性能改过实现（只物化可能入结果的候选，不再为 8527 个 chunk 都建字典），所以不靠「没动常量」自证，而是用基线跑出的 5 条固定查询做等价性比对——**top-10 逐条完全一致，顺序也一致，top-1 全对**。脚本 `backend/tests/load/retrieval_equiv.py`，基线数据 `data/reports/_retrieval_before.json`。
 
-**浏览器兼容**：`web/tests/compat.spec.ts` 6 个用例 × 4 个项目（chromium / firefox / webkit / 375×812）= 24 条，实测 **24 passed（38.1s）**，覆盖首页渲染、列表非空、上传入口可聚焦、375px 无横向溢出、窄屏弹窗不超出视口、流式前提能力。清单与降级策略见 [`docs/浏览器兼容清单.md`](docs/浏览器兼容清单.md)。注意 `webkit` 是 Windows 上的 WebKit + 视口模拟，**不是真机 iOS**，文档里单独列了「这套冒烟测不到什么」。
+**浏览器兼容**：`web/tests/compat.spec.ts` 6 个用例 × 4 个项目（chromium / firefox / webkit / 375×812）= 24 条，实测 **24 passed（38.1s）**（阶段 C 加了登录夹具与 `library.spec.ts`，现在是 37 条，见 6.12），覆盖首页渲染、列表非空、上传入口可聚焦、375px 无横向溢出、窄屏弹窗不超出视口、流式前提能力。清单与降级策略见 [`docs/浏览器兼容清单.md`](docs/浏览器兼容清单.md)。注意 `webkit` 是 Windows 上的 WebKit + 视口模拟，**不是真机 iOS**，文档里单独列了「这套冒烟测不到什么」。
 
 **验收命令**：
 
@@ -477,10 +477,11 @@ python tests/load/run_load.py --report                # 出 data/reports/report_
 python tests/load/retrieval_equiv.py                  # 检索质量等价性
 cd ../web
 npx tsc --noEmit
-powershell -ExecutionPolicy Bypass -File ../scripts/uitest.ps1   # 起服务→24 条→收服务
+powershell -ExecutionPolicy Bypass -File ../scripts/uitest.ps1   # 起服务→37 条→收服务
 ```
 
 Windows 上 `npx playwright test` 直接跑会卡在收尾（Playwright 等它自己拉起的服务退出），所以用 `scripts/uitest.ps1`：脚本起服务、Playwright 复用、跑完强杀进程树。
+本机若同时装了多个 Python，用 `-Python <解释器路径>` 指定装了 `argon2` 的那个——脚本会把同一个解释器传给登录夹具里的迁移步骤，否则会出现「服务用 3.13 起、夹具用 3.10 调脚本」这种半通不通的状态。
 
 
 ---
@@ -518,7 +519,7 @@ cd backend
 python -m pytest -q                                   # 149 passed（阶段 A 结束时）
 python scripts/backfill_categories.py                 # 预演（不写库）
 python scripts/backfill_categories.py --apply         # 落库
-# 浏览器：起服务 → 36 条用例 → 收服务
+# 浏览器：起服务 → 37 条用例（含登录夹具）→ 收服务
 powershell -ExecutionPolicy Bypass -File scripts/uitest.ps1
 ```
 
@@ -694,8 +695,8 @@ $ python scripts/migrate_add_users.py --owner demo@local --create --take-over-le
   但没有凭据就无法给出「真的收到邮件」的截图，这里如实标注为未完成。
 - **短信通道**：需企业资质，个人主体无法完成模板报备。未配置时
   `GET /api/auth/channels` 返回 `sms:false`，前端手机号选项置灰，后端 400 明确报错。
-- **阶段 C（前端登录体验）**：C-0（前后端同源）与 C-1（`/login` 分栏页）已完成，
-  见 6.12；`middleware.ts` 守卫、401 拦截、用户菜单与游客提示条尚未开始。
+- **阶段 C（前端登录体验）**：C-0（同源）、C-1（`/login`）、C-2（守卫 / 401 拦截 /
+  用户菜单 / 设置页）、C-3（Playwright 登录夹具）已完成，见 6.12；仅剩游客黄色提示条。
 
 ## 6.12 阶段 C：前端登录体验
 
@@ -806,15 +807,71 @@ document.cookie = ""                                     ← httpOnly 生效
 [375px 登录](docs/screenshots/stage_c_login_375.png) ·
 [375px 注册](docs/screenshots/stage_c_register_375.png)
 
-### 阶段 C 遗留（C-2 / C-3）
+### C-2 路由守卫、401 拦截与用户菜单
 
-- `middleware.ts` 路由守卫、`lib/http.ts` 的 401 → `/login?next=` 拦截、顶部
-  用户菜单、游客黄条与登出清理尚未开始。
-- **Playwright 基线是红的，且不是本轮改坏的**：`web/tests/` 的 36 条用例里
-  24 条失败，原因是它们**没有任何登录步骤**（`grep login|guest|auth` 无结果），
-  而阶段 B 已让 `/api/papers` 必须鉴权 → `.paper-row` 永远不出现。通过的 12 条
-  都是不依赖论文数据的断言（顶栏、上传入口、focus）。修法是给用例加登录夹具
-  （用 API 注册并保存 cookie state），与 C-2 的守卫一起做。
+**middleware 不是安全边界**。它只判断 cookie 是否存在，不验签、不查库、不判过期；
+删掉它数据一样不会泄漏——真正的权限在后端 `deps.get_current_user`。它的价值只是
+省掉一次「白屏 + 401 往返」。
+
+**matcher 必须排除 `/api`**，这条最容易漏：API 请求若被拦成 307 到 `/login`，
+`fetch` 拿到的是 HTML，`r.json()` 抛 `Unexpected token '<'`，看着像后端崩了。
+
+**401 拦截的三个约束**（`lib/http.ts`）：
+
+| 约束 | 不做会怎样 |
+|---|---|
+| 已在 `/login` 就不跳 | 登录密码错的 401 会自己跳自己，页面变刷新循环，还看不到错误提示 |
+| 并发只跳一次 | 首屏 5-6 个接口同时 401，`next` 参数被后到的覆盖成别的路径 |
+| 用 replace 不用 assign | 后退回到已失效页面又被弹回登录页，像卡死 |
+
+**退出用整页跳转**（`location.replace`）而不是 `router.push`：各页面有模块级缓存
+（`app/page.tsx` 的 `coverCache`、`coverPending`），路由跳转清不掉，上一个账号的封面
+URL 会带到下一个账号的页面上。
+
+实测（未登录，不跟随重定向）：
+
+```
+/            → 307  /login?next=%2F
+/settings    → 307  /login?next=%2Fsettings
+/chat        → 307  /login?next=%2Fchat
+/login       → 200
+/api/health  → 200      ← 关键：不能被拦成 307
+带会话 / 与 /settings → 200
+```
+
+截图：[用户菜单](docs/screenshots/stage_c_usermenu.png) ·
+[账号设置](docs/screenshots/stage_c_settings.png) ·
+[未登录被重定向](docs/screenshots/stage_c_guard_redirect.png)
+
+### C-3 修好 Playwright 基线（阶段 B 遗留的债）
+
+`web/tests` 原来**没有任何登录步骤**，阶段 B 让接口必须鉴权之后，`.paper-row`
+再没出现过，24 条用例集体变红。修法是加登录夹具而不是逐条改断言：
+
+- `tests/auth.setup.ts` 用一次真实登录把 cookie 存进 `tests/.auth/user.json`，
+  四个 project 通过 `storageState` 复用；
+- 数据走独立的 `data/e2e` 目录，不碰演示库；账号用迁移脚本创建（本地没配 SMTP，
+  走不了验证码那条路），论文用真实上传接口灌两篇——accordion 断言需要两行；
+- 顺带修了一条**假 skip**：`危险操作弹窗在窄屏可用` 只等 `.paper-row-body` 可见
+  就去找删除按钮，而那里此刻还是骨架屏，`PaperCard` 要等 `/summary` 回来才挂载，
+  于是每次都 `test.skip`——这条用例从来没真正跑过。改为等 `.paper-row-body .paper`
+  之后，它在四个 project 上都真跑了。
+
+```
+之前：24 failed / 12 passed
+现在：37 passed / 0 failed / 0 skipped（含 setup；复用已起服务时 40.8s）
+```
+
+**环境提示**：让 Playwright 自己拉起 `next dev` 时，Windows 上收尾会卡住（实测
+20 分钟不退出，用例本身早已跑完）。先手动起前后端再跑（`reuseExistingServer`
+会复用且不负责关闭），41 秒完成。
+
+### 阶段 C 剩余（C-4）
+
+- **游客黄色提示条**与登出后的缓存清理：顶部常驻「游客模式 · 数据仅保留 24 小时，
+  退出即清除」，文案取 `POST /api/auth/guest` 返回的 `notice`，不要前端硬编码。
+- 游客的登出清理已在 C-2 接好（清 `sessionStorage`、旧 `rp_tracking_user`、
+  整页跳转释放模块级缓存），缺的是那条常驻提示。
 
 ---
 

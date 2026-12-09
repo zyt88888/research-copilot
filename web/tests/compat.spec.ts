@@ -74,6 +74,11 @@ test("危险操作弹窗在窄屏可用（vh → dvh 兜底）", async ({ page }
   await expect(page.locator(".paper-row").first()).toBeVisible({ timeout: 20_000 });
   await page.locator(".paper-row-head").first().click();
   await expect(page.locator(".paper-row-body")).toBeVisible();
+  // 展开区里的 PaperCard（删除按钮在里面）要等 /summary 回来才挂载。
+  // 只等 .paper-row-body 可见是不够的——那只是外层容器，里面此刻还是骨架屏，
+  // 于是「找不到删除按钮 → skip」，这条用例就永远跑不到弹窗那一步。
+  await expect(page.locator(".paper-row-body .paper").first())
+    .toBeVisible({ timeout: 20_000 });
   const del = page.locator(".paper-row-body").first()
     .getByRole("button", { name: /删除/ });
   if (!(await del.count())) test.skip(true, "当前文库没有可删除的论文");
