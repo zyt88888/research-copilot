@@ -68,7 +68,9 @@ web/test-results/
 data/e2e/
 data/pw-*/
 
-# 阶段 C-4 游客提示条验收：独立数据目录与临时服务日志（跑完即弃）
+# 阶段 C-4/C-5 验收：独立数据目录与临时服务日志（跑完即弃）
 data/c4/
 data/reports/c4_*.log
+data/reports/uitest_*.log
+data/reports/probe_*.log
 web/.next.bak/

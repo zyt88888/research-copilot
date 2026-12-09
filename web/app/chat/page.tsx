@@ -335,7 +335,10 @@ export default function ChatPage() {
             </button>
           )}
           {mode === "chat" && (
-            <label style={{ fontSize: 12, color: "var(--ink-3)", marginLeft: 8, cursor: "pointer" }}>
+            // minHeight 把可点区从 21px 抬到 36px：手机上这一行只有 12px 字，
+            // 不给高度就得瞄着点（375px 复核时实测出来的）
+            <label style={{ display: "inline-flex", alignItems: "center", minHeight: 36,
+              fontSize: 12, color: "var(--ink-3)", marginLeft: 8, cursor: "pointer" }}>
               <input type="checkbox" checked={hierarchical} onChange={e => setHierarchical(e.target.checked)}
                 style={{ marginRight: 4 }} />
               长文档分层检索

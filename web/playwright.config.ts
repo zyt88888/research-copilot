@@ -1,6 +1,24 @@
 import { defineConfig, devices } from "@playwright/test";
 import path from "path";
 
+/**
+ * 摘掉进程里的出口代理变量。
+ *
+ * Chromium 被 Playwright 启动时默认带 `--no-proxy-server`，但 Firefox / WebKit
+ * 会照用环境里的 `http_proxy`。本机沙箱有个出口代理，它会把 127.0.0.1 上的
+ * `/_next/static/*` 回成 308，且 Location 少了 scheme，浏览器当成相对路径处理，
+ * 于是 `/_next/...` 变成 `/127.0.0.1:3100/_next/...` 一路加长，页面白屏。
+ *
+ * 这个故障最有欺骗性的地方：**服务端日志里连一条 308 都没有**（请求根本没到
+ * Next），表现却像前端代码坏了，而且只有 firefox / webkit / mobile-375 红，
+ * chromium 全绿。`proxy: { server: "direct://" }` 也不行——firefox/webkit 会把
+ * 字符串 "direct" 当成代理主机名，直接 `NS_ERROR_UNKNOWN_PROXY_HOST`。
+ * 所以只能在配置加载时把变量删掉，让测试只依赖本机回环。
+ */
+for (const k of ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) {
+  delete process.env[k];
+}
+
 /** 登录态文件，由 tests/auth.setup.ts 写入，各 project 复用。 */
 const AUTH_STATE = path.resolve(__dirname, "tests/.auth/user.json");
 /** 测试专用数据目录：不碰演示库 data/app.db。 */
@@ -72,7 +90,12 @@ export default defineConfig({
   webServer: [
     {
       command: "npm run dev -- -p 3100",
-      url: "http://127.0.0.1:3100",
+      // 探活打 /login 而不是 /：阶段 C 加了路由守卫后，未登录访问 / 会 307 到
+      // /login?next=…，探活请求跟着跳一次偶发会把 Location 里的绝对地址当成
+      // 相对路径，变成 /login?next=/127.0.0.1:3100/login… 的自我循环，
+      // 于是卡满 120s 报 "Timed out waiting from config.webServer"。
+      // /login 是白名单页面，恒 200，没有跳转可跟。
+      url: "http://127.0.0.1:3100/login",
       reuseExistingServer: !process.env.CI,
       timeout: 180_000,
       // Windows 上收尾会卡死的真正原因不是「进程不肯退」，而是 Playwright 默认

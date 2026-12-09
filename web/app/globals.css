@@ -696,6 +696,15 @@ img { border-radius: var(--r-sm); }
   .user-menu { order: 1; margin-left: auto; }
   .user-name, .user-role { display: none; }
   .user-pop { right: -4px; }
+  /* 拇指目标：桌面 34px 的账号入口和身份胶囊，手机上偏小，统一抬到 40 */
+  .user-trigger, .role-pill { min-height: 40px; }
+  /* 分类胶囊原本 26px（WCAG 2.5.8 AA 线是 24，刚及格）；手机上它是主筛选入口，抬到 32 */
+  .cat-tab { display: inline-flex; align-items: center; min-height: 32px; }
+  /* 行内 padding 拼出来的小输入框（如追踪页「当前用户」）实测 32px，
+     这里统一给个下限；不影响本来就 ≥36 的输入框 */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]) { min-height: 36px; }
+  /* 可点的 chip（Agent 预设任务是 button.chip）也归到 32 那一档 */
+  button.chip { display: inline-flex; align-items: center; min-height: 32px; }
   /* 窄屏一行放不下「提示 + 入口 + 备注」，让入口跟着文字自然换行 */
   .guest-banner { padding: 8px 14px; gap: 7px; }
   .guest-banner-cta { margin-left: 0; }

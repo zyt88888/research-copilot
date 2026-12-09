@@ -350,6 +350,9 @@ body:has(.auth-shell) main {
   cursor: pointer;
   line-height: 1.6;
   color: var(--ink-2);
+  /* 15px 的勾选框 + 21px 的行高，可点区只有 21px；上下各补 6px 抬到 33，
+     文字位置看起来没变，但手机上不用瞄着点 */
+  padding: 6px 0;
   font-size: 12.5px;
 }
 .auth-check input {

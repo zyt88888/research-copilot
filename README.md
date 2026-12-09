@@ -911,15 +911,63 @@ static paths，这一步要 fork 一个 jest-worker 子进程。在受限环境�
 `next build && next start` 下同样的路径全绿，就说明是 dev 模式的 worker 问题，不是代码。
 本仓库验收 UI 行为时优先用生产构建（上面这份结果就是 `next start` 下跑的）。
 
+### C-5 375px 复核
+
+窄屏不能只靠「截图看着还行」。这一轮把三条硬约束写成了断言，逐页跑一遍
+（`web/scripts/verify_stage_c_mobile.mjs`，375×667 + 触屏）：
+
+1. 页面不能横向滚动（`scrollWidth - clientWidth <= 0`）；
+2. 单个元素不能宽出视口——只测 `document` 会漏掉「被某个 `overflow:hidden`
+   祖先裁掉」的情况，所以先排除被裁的，再报真正撑开的元素；
+3. 可点区域分两档：按钮/输入框 ≥ 36px，分类胶囊这类密集筛选 ≥ 32px
+   （WCAG 2.5.8 AA 的线是 24，只是刚及格）。勾选框量的是它外面那层 `<label>`，
+   15px 的方块本身不是点击区。
+
+**横向溢出 0 处**（8 个业务页 + 登录/注册），但量出了 5 处偏小的拇指目标，
+都修了：
+
+| 位置 | 原来 | 现在 | 怎么改 |
+|---|---|---|---|
+| 顶栏账号入口 `.user-trigger` | 34px | 40px | 窄屏 `min-height` |
+| 身份胶囊 `.role-pill` | 34px | 40px | 窄屏 `min-height` |
+| 分类胶囊 `.cat-tab` | 26px | 32px | 窄屏 `min-height` + `inline-flex` 居中 |
+| Agent 预设任务 `button.chip` | 26px | 32px | 同上，只对**可点的** chip 生效 |
+| 登录页「记住我 / 同意条款」 | 21px | 32px | `.auth-check` 上下补 6px |
+| 问答页「长文档分层检索」 | 21px | 36px | 行内 `minHeight` |
+| 追踪页「当前用户」输入框 | 32px | 36px | 窄屏统一给 `input` 一个 `min-height` 下限 |
+
+```
+node web/scripts/verify_stage_c_mobile.mjs → 42 passed / 0 failed
+```
+
 ### 阶段 C 收尾：回归
 
 ```
-npx playwright test（chromium / firefox / webkit / mobile-375）→ 37 passed（2.2m）
+npx playwright test（chromium / firefox / webkit / mobile-375）→ 37 passed（54.1s）
 web/scripts/verify_stage_c_guest.mjs                          → 20 passed
+web/scripts/verify_stage_c_mobile.mjs                          → 42 passed
 ```
 
 C-4 的改动对正式账号零影响：`GuestBanner` 在非游客身份下直接返回 `null`，
 `/me` 只在 `is_guest=1` 时多一个字段。
+
+**又一个值得记一笔的坑**：加完 C-4 后重跑兼容冒烟，`chromium` 9 条全绿，
+`firefox` / `webkit` / `mobile-375` 集体白屏、失败 37 条里占 28 条。trace 里
+`/_next/static/css/app/layout.css` 返回 **308**，且 `Location` 少了 scheme，
+浏览器把它当相对路径，于是 `/_next/...` → `/127.0.0.1:3100/_next/...` →
+`/127.0.0.1:3100/127.0.0.1:3100/_next/...` 一路加长，脚本全部 404，页面白屏。
+
+三条排查线索救了命：
+
+- **服务端日志里连一条 308 都没有**——请求根本没到 Next，说明是浏览器侧的代理；
+- `chromium` 全绿而 `firefox`/`webkit` 全红——Playwright 启动 Chromium 时默认带
+  `--no-proxy-server`，另外两个内核会沿用环境变量里的 `http_proxy`；
+- 沙箱环境确实有 `http_proxy=http://127.0.0.1:56300`。
+
+修法：`playwright.config.ts` 在加载时把这几个代理变量从 `process.env` 删掉。
+`proxy: { server: "direct://" }` **不行**——firefox/webkit 会把 `direct` 当代理
+主机名，直接 `NS_ERROR_UNKNOWN_PROXY_HOST`。删完之后整套从 2.2 分钟提速到 54 秒
+（原来每张页面都在等代理超时）。
 
 ---
 

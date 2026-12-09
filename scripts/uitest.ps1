@@ -111,7 +111,7 @@ try {
                 -ErrLog (Join-Path $Logs "server_uitest_backend.err.log")
         } else { Write-Host "后端已在运行，复用" }
 
-        if (-not (Test-Url "http://127.0.0.1:3100/")) {
+        if (-not (Test-Url "http://127.0.0.1:3100/login")) {
             $procs += Start-Hidden -FilePath "cmd.exe" `
                 -Arguments @("/c", "npm run dev -- -p 3100") `
                 -WorkDir $Web `
@@ -120,7 +120,7 @@ try {
         } else { Write-Host "前端已在运行，复用" }
 
         if (-not (Wait-Url "http://127.0.0.1:8000/api/health" 180 "后端")) { Fail "后端 180s 未就绪，见 data\reports\server_uitest_backend*.log" }
-        if (-not (Wait-Url "http://127.0.0.1:3100/" 240 "前端")) { Fail "前端 240s 未就绪，见 data\reports\server_uitest_web*.log" }
+        if (-not (Wait-Url "http://127.0.0.1:3100/login" 240 "前端")) { Fail "前端 240s 未就绪，见 data\reports\server_uitest_web*.log" }
     }
 
     Write-Step "运行 Playwright"
