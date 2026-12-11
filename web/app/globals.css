@@ -853,6 +853,40 @@ img { border-radius: var(--r-sm); }
 }
 .cat-tab:focus-visible { outline: none; box-shadow: var(--shadow-glow); }
 
+/* 二级方向条：视觉上必须明显从属于一级，否则用户会以为这是第二排大类。
+   做法是缩小字号/内距 + 左侧加一条短竖线，不再给每个方向配一种颜色。 */
+.cat-subbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+.cat-tab.sub {
+  font-size: 12px;
+  padding: 5px 10px;
+  background: transparent;
+  border-style: dashed;
+}
+
+/* 二级的选中态必须自己给底色和字色。
+   `.cat-tab.sub` 的 `background: transparent` 与 `.cat-tab.active` 的
+   `color: #fff` 同为两个类选择器、后者在前者之前，于是底色被透明覆盖、
+   字色仍是白的——白字落在白卡片上，「全部方向 / 自然语言处理」选中即消失，
+   只剩一个空胶囊。改成一档浅底 + 品牌色字，既区别于一级的实心块，
+   也不会在被 `.cat-tab.sub` 覆盖后失去对比度。
+   底色用半透明品牌色而不是写死的 #eef2ff：本文件有跟随系统的深色模式，
+   写死的浅色会在深色下变成一块刺眼的亮斑。 */
+.cat-tab.sub.active {
+  background: rgba(99, 102, 241, 0.14);
+  color: var(--brand-dark);
+  border-color: var(--brand);
+  border-style: solid;
+  font-weight: 500;
+}
+
 .cat-badge {
   display: inline-block;
   font-size: 12px;
@@ -864,12 +898,19 @@ img { border-radius: var(--r-sm); }
   color: var(--ink-2);
   white-space: nowrap;
 }
-.cat-nlp { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
-.cat-cv { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
-.cat-ai_ml { background: #f5f3ff; border-color: #ddd6fe; color: #5b21b6; }
-.cat-systems { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
-.cat-data { background: #ecfeff; border-color: #a5f3fc; color: #155e75; }
-.cat-hci { background: #fdf2f8; border-color: #fbcfe8; color: #9d174d; }
+/* 一级学科徽标：同一学科固定一色，二级不单独上色（否则 40+ 个方向要 40 种色，
+   颜色就失去区分意义了）。这里的 key 与 taxonomy.py 的一级 key 一致。 */
+.cat-cs { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
+.cat-math { background: #ecfeff; border-color: #a5f3fc; color: #155e75; }
+.cat-physics { background: #f5f3ff; border-color: #ddd6fe; color: #5b21b6; }
+.cat-chemistry { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+.cat-biology { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
+.cat-medicine { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+.cat-earth { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+.cat-engineering { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+.cat-economics { background: #fdf2f8; border-color: #fbcfe8; color: #9d174d; }
+.cat-social { background: #f8fafc; border-color: #e2e8f0; color: #334155; }
+.cat-interdisciplinary { background: #faf5ff; border-color: #e9d5ff; color: #6b21a8; }
 .cat-other { background: var(--line-soft); border-color: var(--line); color: var(--ink-2); }
 
 .paper-list {

@@ -11,12 +11,18 @@ SDK 用延迟导入：没装依赖时不会在 import 阶段把整个应用带�
 """
 from __future__ import annotations
 
+import importlib.util
 import logging
+from functools import lru_cache
 
 from ..settings import (SMS_ACCESS_KEY_ID, SMS_ACCESS_KEY_SECRET, SMS_APP_ID,
                         SMS_PROVIDER, SMS_REGION, SMS_SIGN_NAME, SMS_TEMPLATE_CODE)
 
 log = logging.getLogger("sms")
+
+# provider -> SDK 的顶层可导入模块名（用来判断依赖装没装）
+_SDK_MODULE = {"aliyun": "alibabacloud_dysmsapi20170525",
+               "tencent": "tencentcloud.sms"}
 
 
 class SmsError(Exception):
@@ -26,15 +32,49 @@ class SmsError(Exception):
         self.log_reason = log_reason
 
 
+@lru_cache(maxsize=2)
+def _sdk_ready(provider: str) -> bool:
+    """SDK 是否真的装上了。
+
+    只判配置不判依赖，是「前端放开手机号、用户填完才 500」的经典来源：
+    requirements-sms.txt 是可选依赖，很多人只配了 SMS_PROVIDER 就以为开通了。
+    find_spec 不执行模块代码，也不会因为 SDK 内部报错而误判；缓存一次，
+    避免每次请求都扫一遍 sys.path。
+    """
+    mod = _SDK_MODULE.get(provider)
+    if not mod:
+        return False
+    try:
+        return importlib.util.find_spec(mod) is not None
+    except (ImportError, ValueError):      # 父包缺失 / 命名空间包异常
+        return False
+
+
+def status() -> dict:
+    """给 /api/auth/channels 与运维排查用的就绪明细。"""
+    missing: list[str] = []
+    if SMS_PROVIDER not in _SDK_MODULE:
+        missing.append("SMS_PROVIDER（须为 aliyun 或 tencent）")
+    else:
+        if not SMS_ACCESS_KEY_ID:
+            missing.append("SMS_ACCESS_KEY_ID")
+        if not SMS_ACCESS_KEY_SECRET:
+            missing.append("SMS_ACCESS_KEY_SECRET")
+        if not SMS_SIGN_NAME:
+            missing.append("SMS_SIGN_NAME")
+        if not SMS_TEMPLATE_CODE:
+            missing.append("SMS_TEMPLATE_CODE")
+        if SMS_PROVIDER == "tencent" and not SMS_APP_ID:
+            missing.append("SMS_APP_ID")
+        if not _sdk_ready(SMS_PROVIDER):
+            missing.append("短信 SDK（pip install -r requirements-sms.txt）")
+    return {"provider": SMS_PROVIDER or None, "ready": not missing,
+            "missing": missing}
+
+
 def is_configured() -> bool:
-    """就绪判定：provider 与对应必填项齐全才算开通。"""
-    if SMS_PROVIDER == "aliyun":
-        return bool(SMS_ACCESS_KEY_ID and SMS_ACCESS_KEY_SECRET
-                    and SMS_SIGN_NAME and SMS_TEMPLATE_CODE)
-    if SMS_PROVIDER == "tencent":
-        return bool(SMS_ACCESS_KEY_ID and SMS_ACCESS_KEY_SECRET
-                    and SMS_APP_ID and SMS_SIGN_NAME and SMS_TEMPLATE_CODE)
-    return False
+    """就绪判定：provider、对应必填项、SDK 三者齐全才算开通。"""
+    return status()["ready"]
 
 
 def send_code(phone: str, code: str) -> None:

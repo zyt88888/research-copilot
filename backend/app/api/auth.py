@@ -12,14 +12,15 @@ import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from .. import auth, db
 from ..deps import client_ip, get_current_user, optional_user
-from ..services import purge, verify
-from ..settings import COOKIE_SECURE, GUEST_TTL_HOURS, SESSION_COOKIE, SESSION_TTL_DAYS
+from ..services import purge, ratelimit, verify
+from ..settings import (COOKIE_SECURE, GUEST_PER_IP_HOUR, GUEST_TTL_HOURS,
+                        SESSION_COOKIE, SESSION_TTL_DAYS)
 
 log = logging.getLogger("auth")
 
@@ -127,12 +128,12 @@ def get_channels():
     return verify.channels()
 
 
-@router.get("/check-account")
-def check_account(account: str = Query(..., min_length=3)):
-    """注册前查重。只回 available / unavailable，不透露其它信息。"""
-    norm, _ = auth.normalize_account(account)
-    exists = bool(db.query("SELECT 1 FROM users WHERE account=?", (norm,)))
-    return {"available": not exists, "account": norm}
+# 这里曾有 `GET /api/auth/check-account`，注册前查重、免鉴权、无限流。
+# 它是本项目最矛盾的一处：登录接口专门用「账号不存在也走一遍 argon2」防枚举
+# （见 login()），而它把同一个事实用一个 GET 直接送出去——实测
+# `victim@example.com → available:false`、随便编一个 → `available:true`。
+# 现在删除：已注册的邮箱在 `verify/send` 阶段会收到一封「该邮箱已注册」的
+# 提示信（mailer.send_notice），只有邮箱主人看得到，攻击者拿不到任何信息。
 
 
 @router.get("/me")
@@ -184,15 +185,21 @@ def register(body: RegisterBody, request: Request, response: Response,
     if body.role not in auth.ROLES:
         raise HTTPException(status_code=400,
                             detail="身份只能是：" + "、".join(auth.ROLES))
-    if db.query("SELECT 1 FROM users WHERE account=?", (account,)):
-        raise HTTPException(status_code=409, detail="该账号已注册，请直接登录")
+    # 先消费验证码，再判断账号是否存在。顺序不能反：先判存在的话，
+    # 「这个邮箱注册过没有」就成了一个不需要验证码就能问出来的事实，
+    # 等于把刚删掉的 check-account 换个位置又装回来。
     try:
         verify.consume(account, "register", body.code)
     except verify.VerifyError as exc:
         # 并发注册时同一个码只会被一个请求消费掉，另一个会拿到「已使用」。
         # 但对方此刻可能已经把账号建出来了——对调用方来说真因是「已注册」，
         # 报「验证码已使用」会让人以为码过期、再去要一条新码，白绕一圈。
-        if db.query("SELECT 1 FROM users WHERE account=?", (account,)):
+        #
+        # 只有 CODE_USED 才做这个翻译：如果对「没有验证码」「验证码错误」也
+        # 返回 409，等于把「这个邮箱注册过没有」变成一个不需要验证码就能问出
+        # 来的事实——正是刚删掉的 check-account。
+        if getattr(exc, "code", "") == "CODE_USED" and \
+                db.query("SELECT 1 FROM users WHERE account=?", (account,)):
             raise HTTPException(status_code=409,
                                 detail="该账号已注册，请直接登录") from exc
         raise HTTPException(status_code=exc.status, detail=exc.message) from exc
@@ -249,7 +256,16 @@ def login(body: LoginBody, request: Request, response: Response):
 
 @router.post("/guest")
 def guest(request: Request, response: Response):
-    """游客：24h 后自动过期清理，数据与会话同生命周期。"""
+    """游客：24h 后自动过期清理，数据与会话同生命周期。
+
+    带 IP 频控：改造前实测连点 8 次拿到 8 个游客账号，配合「游客也能上传」
+    等于无限磁盘 + 无限 LLM 额度。默认每小时 5 个，正常用户一次也用不到第二个。
+    """
+    ok, retry = ratelimit.hit(f"guest:{client_ip(request)}",
+                              GUEST_PER_IP_HOUR, 3600)
+    if not ok:
+        raise HTTPException(status_code=429,
+                            detail=f"游客账号创建过于频繁，请 {retry} 秒后再试")
     account = f"guest_{secrets.token_hex(6)}@guest.local"
     user = auth.create_user(account, None, role="other",
                             display_name="游客", is_guest=True)

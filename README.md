@@ -50,13 +50,16 @@ research-copilot/
 │   ├── app/                # page.tsx / track / chat / reader / graph / copilot / agent / compare
 │   └── components/         # State.tsx（统一空态 / 错误态 / 骨架屏）
 ├── data/                   # SQLite 与 PDF（Docker 时挂载到 /app/data）
-├── docs/                   # 技术文档、评分映射与界面截图
+├── docs/                   # 技术文档、评分映射、截图与演示视频
+│   ├── tech-doc.pdf        # 技术文档（23 页）
+│   ├── demo-video-1080p.mp4
+│   └── browser-support.md
+├── deploy/Caddyfile        # TLS 终止 + 安全响应头（生产入口）
 ├── docker-compose.yml
 ├── Dockerfile.backend
 ├── Dockerfile.web
-├── AGENT_BENCHMARK.md      # Agent 评测报告
-├── 科研小助手_演示视频_1080p.mp4
-└── 科研小助手_演示视频_1080p.srt
+├── LICENSE
+└── AGENT_BENCHMARK.md      # Agent 评测报告
 ```
 
 ---
@@ -74,14 +77,41 @@ docker compose ps             # backend 应为 Up (healthy)
 
 打开 <http://localhost:3000>。
 
+#### 生产入口（Caddy 终止 TLS）
+
+`docker compose up -d` 起的是**生产形态**：只有 `caddy` 发布 80/443，`web`/`backend`/`db`
+都在 compose 内网里（`expose`，不映射宿主端口）。域名在 `deploy/Caddyfile` 里改，
+或用环境变量覆盖，Caddy 自动申请并续期证书。
+
+没有真域名也能先验证 TLS、安全响应头与反代是否通了（自签证书，浏览器需信任一次）：
+
+```bash
+docker run --rm -p 8443:8443 \
+  -e SITE_ADDRESS=https://localhost:8443 \
+  -e TLS_DIRECTIVE="tls internal" \
+  -e UPSTREAM=host.docker.internal:3000 \
+  -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine
+```
+
+实测（本地自签）：`https://localhost:8443/login` 返回 200，响应头含
+`Strict-Transport-Security` / `X-Content-Type-Options` / `X-Frame-Options` /
+`Referrer-Policy` / `Permissions-Policy` / `Content-Security-Policy`，`Server` 头被剔除；
+`/api/health` 经同源反代 200。
+
+> CSP 有一处**开发态例外**：`script-src` 在 `NODE_ENV != production` 时额外放行
+> `'unsafe-eval'`。原因是 Next 的 dev 运行时用 `new Function` 跑热更新补丁，不含
+> `'unsafe-eval'` 时浏览器直接拒绝执行，症状不是「热更新失效」而是整页白屏
+> （Playwright 回归里表现为 32 条用例全红，pageerror 明确写着
+> `Content-Security-Policy ... 'unsafe-eval' is not an allowed source`）。
+> 生产构建不打 eval，所以生产 CSP 仍是严格版。
+
 > **容器内的后端地址由 `BACKEND_INTERNAL` 决定**（compose 已设为
 > `http://backend:8000`）。前端所有 `/api/*` 都由 `app/api/[...path]/route.ts`
 > 在服务端转发，容器里**不能写 `127.0.0.1:8000`**——那指向 web 容器自己，
 > 症状是页面能打开、接口全 502、登录页一直提示发送失败。自己写 compose
 > 或 k8s 清单时记得带上这个变量，它只在服务端使用，不需要 `NEXT_PUBLIC_` 前缀。
 
-> 国内网络需先给 Docker 配镜像加速（`~/.docker/daemon.json` 的 `registry-mirrors`），否则拉基础镜像会卡住。
-> 后端镜像默认用阿里云 PyPI 镜像装依赖，可加 `--build-arg PIP_INDEX_URL=...` 覆盖。
+> 国内网络需先给 Docker 配镜像加速（`~/.docker/daemon.json` 的 `registry-mirrors`），否则拉基础镜像会卡住。> 后端镜像默认用阿里云 PyPI 镜像装依赖，可加 `--build-arg PIP_INDEX_URL=...` 覆盖。
 > 中文 OCR 模型（PP-OCRv6 det + rec）已预下载并烘进后端镜像，**断网也能识别扫描件**，无需额外挂卷。
 > 启动后可通过 <http://localhost:8000/api/health> 检查后端状态，通过 <http://localhost:8000/docs> 查看接口文档。
 
@@ -121,7 +151,7 @@ npm install
 npm run dev
 ```
 
-Windows 可直接双击 `启动.bat` 与 `启动前端.bat`。
+Windows 可直接双击 `scripts/start.bat` 与 `scripts/start-all.bat`。
 
 > 注意：后端必须在 `backend` 目录下以 `app.main:app` 启动；在 `backend` 里新建 `main.py` 再跑 `uvicorn main:app` 只会得到一个空壳服务。
 
@@ -201,12 +231,12 @@ Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/
 |---|---|---|
 | GET | `/api/health` | 健康检查，返回 `llm` / `embedding` 状态 |
 | GET | `/api/health/deep` | 深度自检：DB / pgvector 版本 / 磁盘剩余 / OCR 可加载性 / 近 5 分钟 worker 心跳；单项失败独立记录，不整体 500 |
-| GET | `/api/papers?q=&category=&cursor=&limit=` | 文库列表：只回 9 个瘦字段（id/title/category/year/num_pages/status/created_at/is_scanned/has_translation），支持关键词、7 大类过滤与游标分页（limit 默认 30、上限 100） |
-| GET | `/api/papers/categories` | 分类字典（7 个大类的 key 与中文名），前端筛选条按它渲染 |
+| GET | `/api/papers?q=&category=&subcategory=&cursor=&limit=` | 文库列表：只回 10 个瘦字段（id/title/category/subcategory/year/num_pages/status/created_at/is_scanned/has_translation），支持关键词、学科/方向两级过滤与游标分页（limit 默认 30、上限 100） |
+| GET | `/api/papers/categories` | 分类字典树（12 个一级学科，每个带 0–8 个二级方向），前端筛选条按它渲染 |
 | GET | `/api/papers/stats` | 单条聚合 SQL 统计 papers / chunks / refs / translations / vectors / ready_papers / ocr_chunks |
 | GET | `/api/papers/{id}` | 论文详情；主键索引命中，只取必要列 |
 | GET | `/api/papers/{id}/summary` | 折叠行展开时调用：摘要前 200 字、作者、venue、封面 URL、TOC 前 10 条、分类与来源 |
-| PATCH | `/api/papers/{id}/category` | 手动改分类（7 大类之一）；写入后 `category_source='manual'`，重跑分类不覆盖 |
+| PATCH | `/api/papers/{id}/category` | 手动改分类（`{category, subcategory}`，只传方向也能自动补一级）；写入后 `category_source='manual'`，重跑分类不覆盖 |
 | POST | `/api/papers/upload` | 上传 PDF：**202 受理**，返回 `job_id` + `status_url`；解析在后台进行，`sync=true` 时同步导入 |
 | POST | `/api/papers/batch-delete` | 批量删除论文（body `{ids:[]}`，单事务，返回逐条删除计数与失败原因） |
 | GET | `/api/papers/discover?source=arxiv\|s2\|both` | arXiv / Semantic Scholar 双源在线检索 |
@@ -475,7 +505,7 @@ npm run build                                        # 11 个页面构建通过
 
 **检索质量硬约束**：`store.hybrid_search` 为性能改过实现（只物化可能入结果的候选，不再为 8527 个 chunk 都建字典），所以不靠「没动常量」自证，而是用基线跑出的 5 条固定查询做等价性比对——**top-10 逐条完全一致，顺序也一致，top-1 全对**。脚本 `backend/tests/load/retrieval_equiv.py`，基线数据 `data/reports/_retrieval_before.json`。
 
-**浏览器兼容**：`web/tests/compat.spec.ts` 6 个用例 × 4 个项目（chromium / firefox / webkit / 375×812）= 24 条，实测 **24 passed（38.1s）**（阶段 C 加了登录夹具与 `library.spec.ts`，现在是 37 条，见 6.12），覆盖首页渲染、列表非空、上传入口可聚焦、375px 无横向溢出、窄屏弹窗不超出视口、流式前提能力。清单与降级策略见 [`docs/浏览器兼容清单.md`](docs/浏览器兼容清单.md)。注意 `webkit` 是 Windows 上的 WebKit + 视口模拟，**不是真机 iOS**，文档里单独列了「这套冒烟测不到什么」。
+**浏览器兼容**：`compat.spec.ts` 6 条 + `library.spec.ts` 3 条 × 4 个项目（chromium / firefox / webkit / 375×812）+ 1 条登录夹具 = **37 passed（2.0m）**，覆盖首页渲染、列表非空、上传入口可聚焦、375px 无横向溢出、窄屏弹窗不超出视口、流式前提能力、折叠列表与两级分类筛选。清单与降级策略见 [`docs/browser-support.md`](docs/browser-support.md)。注意 `webkit` 是 Windows 上的 WebKit + 视口模拟，**不是真机 iOS**，文档里单独列了「这套冒烟测不到什么」。
 
 **验收命令**：
 
@@ -555,23 +585,33 @@ HTML 到手，真正「看得见」要等 hydration 后的 LCP。
 摘要前 200 字与封面。作者/摘要为什么不在列表里：23 篇里同时最多 1 篇展开，
 合进列表等于为 22 篇白算。
 
-**分类**（`services/classify.py`）：7 个大类单选，入库时在 `dedup` 之后、
-`embedding` 之前多一个 `classifying` 阶段。LLM 优先（`temperature=0` + 固定候选集，
-保证同一篇论文重复分类结果一致），LLM 不可用或返回非法值时降级到关键词规则表。
+**分类**（`services/taxonomy.py` + `services/classify.py`）：**两级**，一级是学科、
+二级是方向（可空），入库时在 `dedup` 之后、`embedding` 之前多一个 `classifying` 阶段。
+
+为什么改成两级：最初的 7 个类目（AI/ML、CV、NLP、系统、数据、HCI、其他）本质是
+**计算机科学的子方向**，把它们当大类，数学/物理/化学/生物/医学论文只能显示「其他」，
+筛选条形同虚设。现在一级 12 个学科（数学、物理与天文、化学与材料、生命科学、
+医学与健康、地球与环境、工程与技术、计算机科学、经济与管理、人文与社会科学、
+交叉学科、其他），二级 62 个方向；老的 7 个 key 全部降级为 `cs` 下的方向，
+`init_db()` 里就地迁移（幂等），升级后老库不需要手工处理。
+
+LLM 优先（`temperature=0` + 固定候选集，保证同一篇论文重复分类结果一致），
+LLM 不可用或返回非法值时降级到关键词规则表（约 200 条，覆盖全部 12 个学科）。
 规则表按「专指词 3 分 / 通用词 1 分，标题命中 ×2」加权——不加权会出典型的错判：
 ViT 标题里 `transformers` 与 `image recognition` 各命中一次，等权时按优先级会归成
-「自然语言处理」。`category_source='manual'` 的论文永不自动覆盖（改分类、重新解析都不覆盖）。
+「自然语言处理」。`category_source='manual'` 的论文永不自动覆盖。
 
-演示库 23 篇回填结果：NLP 15 / AI·ML 5 / CV 3，`Attention Is All You Need`、`BERT`、
-`GPT`、`LLaMA` 均落在 NLP，`ViT` / `DETR` / `Swin` 落在 CV，都带命中关键词可追溯。
+前后端的中文名只有一份真相：`taxonomy.py` 生成 `web/lib/taxonomy.ts`，
+`tests/test_taxonomy.py` 比对磁盘文件，改分类忘了重新生成会直接测试失败。
 
 **验收命令**：
 
 ```bash
 cd backend
-python -m pytest -q                                   # 149 passed（阶段 A 结束时）
-python scripts/backfill_categories.py                 # 预演（不写库）
-python scripts/backfill_categories.py --apply         # 落库
+python -m pytest -q                                   # 全量后端回归（462 passed / 20 skipped）
+python scripts/backfill_taxonomy.py                   # 预演：补二级 / 重跑「其他」
+python scripts/backfill_taxonomy.py --apply           # 落库
+python scripts/backfill_taxonomy.py --all             # 预演：全库重跑（规则表大改后用）
 # 浏览器：起服务 → 37 条用例（含登录夹具）→ 收服务
 powershell -ExecutionPolicy Bypass -File scripts/uitest.ps1
 ```
@@ -1212,11 +1252,52 @@ AUTH / DATA），一百多行，不引第三方包——项目对依赖的态度
 
 ---
 
+## 6.14 安全加固（代码审查 P0/P1 逐条闭环）
+
+阶段 A–C 交付后做了一次完整代码审查（后端 12,022 行、前端 7,277 行，并在独立
+端口起干净实例实测），结论是「功能完成度够，安全与部署不够」。下面每一条都是
+**先复现症状、再改代码、最后写测试钉住**，不是「加固了一下」这种模糊说法。
+
+### P0（会被一句话问倒的四条）
+
+| # | 改造前的实际症状 | 修法 | 验收 |
+|---|---|---|---|
+| 1 | 代码沙箱黑名单挡了 `subprocess/socket/open`，但 `os.open()`、`Path.read_text()`、`io.open()` 全是合法调用。**游客**免注册即可 `POST /api/code/run` 读 `C:/Windows/win.ini`，还能 `os.listdir` 列出别的用户的 PDF 目录 | 改成**模块白名单**（只允许 numpy/pandas/matplotlib/scipy 等）+ **运行时审计钩子**（`sandbox_runner.py`，`sys.addaudithook` 拦 open/listdir/socket/subprocess，写只允许工作目录，读只允许工作目录 + Python + 字体目录） | `tests/test_codeexec_sandbox.py` 26 条：读宿主文件 → `PermissionError`，`import os` → 拒绝，工作目录内读写/绘图仍可用 |
+| 2 | `GET /api/auth/check-account` 免鉴权、无限流，直接回答「这个邮箱注册过没有」——而登录接口专门用「账号不存在也走一遍 argon2」防枚举，**一个接口在防、另一个在送** | 删除该接口；已注册邮箱在发码阶段改为收一封「该邮箱已注册」提示信（只有邮箱主人看得到）；注册流程改为**先消费验证码再判存在**，避免换个位置又把枚举装回来 | `test_check_account_endpoint_is_gone`、`test_register_does_not_reveal_existence_before_code` |
+| 3 | Origin 校验挂在鉴权依赖里，所有**匿名写接口**天然豁免：`POST /api/auth/guest` 带 `Origin: https://evil.example.com` 返回 200；连点 8 次拿到 8 个游客账号 | 校验上移为 **HTTP 中间件**（所有非 GET 的 `/api/*`）；游客创建加 IP 频控（默认 5/小时）；上传加篇数/空间配额；问答与代码执行加每人限次 | `test_cross_site_writes_are_rejected`（4 个匿名写接口全 403）、`test_guest_creation_is_rate_limited`、`test_paper_count_quota`、`test_storage_quota` |
+| 4 | 没有 TLS 终止、`COOKIE_SECURE` 默认 0、db 5432 与 backend 8000 直接映射公网、全仓零安全响应头 | 新增 `deploy/Caddyfile`（自动证书 + HSTS/CSP/X-Frame-Options 等）；compose 只发布 80/443，db/backend/web 改 `expose` 内网；`COOKIE_SECURE` 默认改 1；`next.config.js` 加同款响应头兜底 | `docker compose config` 通过；`test_security_hardening.py` 26 条；**本地实测**：Caddy 自签 → `/login` 200 且 6 项安全头齐全、`Server` 头已剔除、`/api/health` 同源反代 200 |
+
+### P1（逻辑与文档不一致）
+
+| 问题 | 修法 |
+|---|---|
+| 限流 IP 维度直接信任 `X-Forwarded-For`：固定 IP 第 7 次 429，每次伪造不同 XFF 则 10 次全 401 | `deps.client_ip()` 只在对端属于 `TRUSTED_PROXIES` 时才采信 XFF；`test_spoofed_xff_cannot_bypass_login_lockout` 复现并钉住 |
+| 验证码**先插库再发信**：SMTP 抖一次，那行已落库 → `check_cooldown` 命中 → 用户被白锁 60 秒，且「已注册」场景根本不会发信却先插一行 | 先算 `should_send` 再落库；发信失败删除该行；`test_failed_send_leaves_no_cooldown` |
+| `sms_configured()` 只看 `SMS_PROVIDER` 非空，与它自己 docstring 写的「三者齐全」不符：填了 provider 但没配签名/模板、或没装 SDK，前端照样放开手机号选项，用户输完才 400/500 | 判定收口到 `services/sms.py:is_configured()` 一处（provider + 必填项 + SDK 可导入）；`channels()` 额外返回 `sms_missing` 指明缺哪几项；`test_sms_not_ready_when_config_incomplete` 等 4 条 |
+
+### P2（工程与可复现）
+
+| 问题 | 修法 |
+|---|---|
+| `requirements.txt` 漏 `matplotlib`（`codeexec.PRELUDE` 无条件 import），OCR/embedding 又无条件装（镜像 3–4GB），「按 README 本地装依赖」和镜像跑的不是一套东西 | 拆成 `requirements.txt`（核心，含 matplotlib/pandas）+ `requirements-ocr.txt` + `requirements-embed.txt` + `requirements-sms.txt`；Dockerfile 显式装前三个，两条路径一致 |
+| 无 CI、无 LICENSE、11 个非 ASCII 文件名（其中 7 个是双重编码乱码，`docs/技术文档.html` 在仓库里叫 `docs/µèǵ£»µûçµíú.html`） | 新增 `.github/workflows/ci.yml`（后端 pytest / 前端 tsc+build / 分类常量同步三道门）、MIT `LICENSE`、`.gitattributes`；11 个文件全部改为 ASCII 名并更新引用 |
+| 最危险的 `codeexec` 零测试 | 补 26 条（见 P0-1） |
+
+**验收命令**
+
+```bash
+cd backend && python -m pytest -q                    # 见下方最新数字
+cd web && npm run typecheck && npm run build
+cd backend && python scripts/gen_taxonomy_ts.py --check   # 前后端分类名是否同步
+```
+
+---
+
 ## 7. 演示
 
-**演示视频**：根目录 [`科研小助手_演示视频_1080p.mp4`](科研小助手_演示视频_1080p.mp4)，时长 **6 分 14 秒**，1920×1080、MP4，普通话讲解并配中文字幕。内容覆盖项目介绍、核心功能实操与 AI 技术亮点；配套字幕文件为 [`科研小助手_演示视频_1080p.srt`](科研小助手_演示视频_1080p.srt)。
+**演示视频**：[`docs/demo-video-1080p.mp4`](docs/demo-video-1080p.mp4)，时长 **6 分 14 秒**，1920×1080、MP4，普通话讲解并配中文字幕。内容覆盖项目介绍、核心功能实操与 AI 技术亮点；配套字幕文件为 [`docs/demo-video-1080p.srt`](docs/demo-video-1080p.srt)。
 
-评分点与代码的对应关系（能力 → 页面 → 接口 → 代码 → 截图）见 [`docs/评分映射.md`](docs/评分映射.md)；技术文档见 [`docs/科研小助手_技术文档.pdf`](docs/科研小助手_技术文档.pdf)（23 页，含架构图、AI 选型理由、集成方式、优化策略与创新点）。
+评分点与代码的对应关系（能力 → 页面 → 接口 → 代码 → 截图）见 [`docs/评分映射.md`](docs/评分映射.md)；技术文档见 [`docs/tech-doc.pdf`](docs/tech-doc.pdf)（23 页，含架构图、AI 选型理由、集成方式、优化策略与创新点）。
 
 ### 7.0 本地跑起来看（演示账号）
 
@@ -1312,11 +1393,11 @@ flowchart TD
 | 自主探索 | arXiv / Semantic Scholar 双源检索与一键入库、定期抓取最新投稿、Python 沙箱、GitHub 复现性与相关推荐、图表理解（README §6.2–6.6） |
 | data | 演示库 `data/app.db`（23 篇：核心论文 + 1 份扫描件 + 1 组版本对，8,527 切片 / 1,139 参考文献 / 796 条中文译文）+ `uploads/` 25 个 PDF |
 | README | 本文件（项目介绍、技术架构、安装运行、API、评测、局限与团队信息） |
-| 技术文档 | `docs/科研小助手_技术文档.pdf`（23 页，含项目概述、需求分析、系统架构、AI 选型/集成/优化、核心功能、测试部署、总结与技术创新/应用创新） |
+| 技术文档 | `docs/tech-doc.pdf`（23 页，含项目概述、需求分析、系统架构、AI 选型/集成/优化、核心功能、测试部署、总结与技术创新/应用创新） |
 | 自动化测试 | `backend/tests/`：117 条测试全部通过，0 跳过（2026-11-18 实测） |
 | 评测报告 | `AGENT_BENCHMARK.md`（10 任务成功率 10/10） |
 | 评分映射 | `docs/评分映射.md`（能力 → 页面 → 接口 → 代码 → 截图，含实测指标与已知不足） |
-| 演示视频 | `科研小助手_演示视频_1080p.mp4`（6 分 14 秒、1920×1080、MP4、普通话讲解）与配套 SRT 中文字幕 |
+| 演示视频 | `docs/demo-video-1080p.mp4`（6 分 14 秒、1920×1080、MP4、普通话讲解）与配套 SRT 中文字幕 |
 
 冷启动：
 

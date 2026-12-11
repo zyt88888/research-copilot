@@ -16,10 +16,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from app import db, settings  # noqa: E402
-from app.services import classify, store  # noqa: E402
+from app.services import classify, store, taxonomy  # noqa: E402
 
 # 列表接口只允许出现这些字段（见 store._LIST_FIELDS 与 has_translation）
-LIST_KEYS = {"id", "title", "category", "year", "num_pages", "status",
+LIST_KEYS = {"id", "title", "category", "subcategory", "year", "num_pages", "status",
              "created_at", "is_scanned", "has_translation"}
 
 
@@ -56,11 +56,15 @@ def client(stageadb):
 def _insert(pid: str, title: str, category: str = "other",
             num_pages: int = 1, created: str = "2026-12-08T00:00:00",
             abstract: str = "") -> None:
+    # 用 normalize 而不是原样写入：测试里为了简短写 "nlp"，而库里现在存的是
+    # (cs, nlp)。让 helper 走一遍生产同款的收敛逻辑，断言才能反映真实行为。
+    cat, sub = taxonomy.normalize(category)
     db.execute(
         "INSERT INTO papers (id,user_id,title,authors,year,venue,abstract,num_pages,"
-        "content_hash,category,created_at,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        "content_hash,category,subcategory,created_at,status) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (pid, UID, title, json.dumps(["A"]), 2026, "Test", abstract, num_pages,
-         f"h_{pid}", category, created, "ready"))
+         f"h_{pid}", cat, sub, created, "ready"))
 
 
 def _chunks(pid: str, pages: int) -> None:
@@ -101,8 +105,11 @@ def test_list_pagination_and_category_filter(stageadb, client):
     assert len(second["papers"]) == 2
     assert {p["id"] for p in first["papers"]} & {p["id"] for p in second["papers"]} == set()
 
-    nlp = client.get("/api/papers?category=nlp").json()
-    assert nlp["total"] == 3 and all(p["category"] == "nlp" for p in nlp["papers"])
+    # 两级分类后，nlp 是「计算机科学」下的方向：按方向筛，或按学科筛都能拿到
+    nlp = client.get("/api/papers?subcategory=nlp").json()
+    assert nlp["total"] == 3 and all(p["subcategory"] == "nlp" for p in nlp["papers"])
+    cs = client.get("/api/papers?category=cs").json()
+    assert cs["total"] == 5, "老 key 已被 init_db 迁到 cs，按学科应能全筛到"
 
     # 非法分类当成「全部」，不能变成空文库
     bogus = client.get("/api/papers?category=not-a-category").json()
@@ -130,7 +137,8 @@ def test_summary_endpoint_returns_expand_fields(stageadb, client):
     assert body["authors"] == ["A"]
     assert body["abstract_short"] == "x" * 200
     assert body["cover_url"] == "/api/thumbnails/p1"
-    assert body["category"] == "nlp" and body["category_source"] == "rule"
+    assert (body["category"], body["subcategory"]) == ("cs", "nlp")
+    assert body["category_source"] == "rule"
     assert 404 == client.get("/api/papers/nope/summary").status_code
 
 
@@ -162,7 +170,9 @@ def test_rule_classify_is_deterministic_and_explainable():
     ]
     for title, want in cases:
         got = classify.rule_classify(title, "")
-        assert got["category"] == want, f"{title} → {got}"
+        # 两级之后，规则命中的是 (学科, 方向)：老的 7 大类全部是 cs 下的方向
+        assert (got["category"], got["subcategory"]) == ("cs", want), \
+            f"{title} → {got}"
         assert got["reason"], "必须给出可排查的理由"
         # 同一输入重复分类必须完全一致（规则表按固定顺序遍历）
         assert classify.rule_classify(title, "") == got
@@ -174,7 +184,7 @@ def test_manual_category_is_never_overwritten(stageadb):
     _insert("p1", "Attention Is All You Need", "nlp")
     assert classify.set_manual(UID, "p1", "other")
     res = classify.classify_paper(UID, "p1")
-    assert res["category"] == "nlp"          # 算出来是 nlp
+    assert (res["category"], res["subcategory"]) == ("cs", "nlp")   # 算出来是 nlp
     assert res["applied"] is False           # 但不写库
     row = db.query("SELECT category, category_source FROM papers WHERE id=?",
                    ("p1",))[0]
@@ -193,10 +203,12 @@ def test_patch_category_endpoint(stageadb, client):
     assert 404 == client.patch("/api/papers/nope/category",
                                json={"category": "nlp"}).status_code
 
+    # 只传老 key（hci）也接受：normalize 会补上一级 cs
     ok = client.patch("/api/papers/p1/category", json={"category": "hci"})
     assert ok.status_code == 200 and ok.json()["category_source"] == "manual"
+    assert (ok.json()["category"], ok.json()["subcategory"]) == ("cs", "hci")
     listed = client.get("/api/papers").json()["papers"][0]
-    assert listed["category"] == "hci"
+    assert listed["category"] == "cs" and listed["subcategory"] == "hci"
     assert 404 == client.get("/api/papers/nope/chunks").status_code
 
 
@@ -204,4 +216,5 @@ def test_classify_never_raises_when_llm_unavailable(monkeypatch):
     """LLM 不可用时必须走规则，不能抛异常把入库卡在 classifying。"""
     monkeypatch.setattr(classify.llm, "is_available", lambda: False)
     got = classify.classify_text("Attention Is All You Need", "")
-    assert got["category"] == "nlp" and got["source"] == "rule"
+    assert (got["category"], got["subcategory"]) == ("cs", "nlp")
+    assert got["source"] == "rule"

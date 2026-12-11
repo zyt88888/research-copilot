@@ -67,6 +67,10 @@ CREATE TABLE IF NOT EXISTS login_attempts (
     failures INTEGER NOT NULL DEFAULT 0,
     locked_until TEXT
 );
+CREATE TABLE IF NOT EXISTS rate_events (
+    key TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS verification_codes (
     id TEXT PRIMARY KEY,
     account TEXT NOT NULL,
@@ -96,6 +100,7 @@ CREATE TABLE IF NOT EXISTS papers (
     status TEXT DEFAULT 'ready',
     meta TEXT DEFAULT '{}',
     category TEXT DEFAULT 'other',
+    subcategory TEXT DEFAULT '',
     category_source TEXT DEFAULT 'rule',
     category_confidence REAL DEFAULT 0,
     is_scanned INTEGER DEFAULT 0,
@@ -265,6 +270,10 @@ CREATE TABLE IF NOT EXISTS login_attempts (
     failures INTEGER NOT NULL DEFAULT 0,
     locked_until TEXT
 );
+CREATE TABLE IF NOT EXISTS rate_events (
+    key TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS verification_codes (
     id TEXT PRIMARY KEY,
     account TEXT NOT NULL,
@@ -294,6 +303,7 @@ CREATE TABLE IF NOT EXISTS papers (
     status TEXT DEFAULT 'ready',
     meta JSONB DEFAULT '{{}}'::jsonb,
     category TEXT DEFAULT 'other',
+    subcategory TEXT DEFAULT '',
     category_source TEXT DEFAULT 'rule',
     category_confidence REAL DEFAULT 0,
     is_scanned INTEGER DEFAULT 0,
@@ -583,6 +593,10 @@ def init_db() -> None:
                 # is_scanned 以前只能从 meta.page_flags 推导，列表接口为了它
                 # 得把整份页面几何读出来——落成独立列后列表不再碰 meta。
                 "ALTER TABLE papers ADD COLUMN category TEXT DEFAULT 'other'",
+                # 两级分类：一级（学科）落 category，二级（方向）落 subcategory。
+                # 老库只有一级，补列后由 migrate_taxonomy.py 回填；空串表示
+                # 「只有学科、没有方向」，不是「未分类」——未分类是 category='other'。
+                "ALTER TABLE papers ADD COLUMN subcategory TEXT DEFAULT ''",
                 "ALTER TABLE papers ADD COLUMN category_source TEXT DEFAULT 'rule'",
                 "ALTER TABLE papers ADD COLUMN category_confidence REAL DEFAULT 0",
                 "ALTER TABLE papers ADD COLUMN is_scanned INTEGER DEFAULT 0",
@@ -605,6 +619,11 @@ def init_db() -> None:
                 "ON papers(user_id, created_at DESC)",
                 "CREATE INDEX IF NOT EXISTS idx_papers_user_category "
                 "ON papers(user_id, category)",
+                # 二级筛选（学科内的方向）单独一条索引：`user_id + category +
+                # subcategory` 三列覆盖「选中学学科再点方向」的主路径，
+                # 比只建 (user_id, subcategory) 少一次回表过滤。
+                "CREATE INDEX IF NOT EXISTS idx_papers_user_cat_sub "
+                "ON papers(user_id, category, subcategory)",
                 "CREATE INDEX IF NOT EXISTS idx_chunks_user_paper "
                 "ON chunks(user_id, paper_id, seq)",
                 "CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id, created_at DESC)",
@@ -614,6 +633,7 @@ def init_db() -> None:
                 "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)",
                 "CREATE INDEX IF NOT EXISTS idx_vcodes_lookup "
                 "ON verification_codes(account, purpose, sent_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_rate_key_at ON rate_events(key, at)",
             ):
                 conn.execute(stmt)
             # content_hash 唯一约束改成 (user_id, content_hash)：两个用户各自上传
@@ -635,6 +655,7 @@ def init_db() -> None:
                     "CREATE INDEX IF NOT EXISTS idx_papers_user_content_hash "
                     "ON papers(user_id, content_hash)")
             conn.execute("UPDATE runs SET status='interrupted' WHERE status='running'")
+            _migrate_legacy_categories(conn)
         return
 
     pool = _get_pool()
@@ -670,6 +691,7 @@ def _init_pg_schema(pool) -> None:
         # 阶段 A 新增列：老库要补列，新库 CREATE TABLE 里已有，IF NOT EXISTS 幂等。
         for stmt in (
             "ALTER TABLE papers ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'other'",
+            "ALTER TABLE papers ADD COLUMN IF NOT EXISTS subcategory TEXT DEFAULT ''",
             "ALTER TABLE papers ADD COLUMN IF NOT EXISTS category_source TEXT DEFAULT 'rule'",
             "ALTER TABLE papers ADD COLUMN IF NOT EXISTS category_confidence REAL DEFAULT 0",
             "ALTER TABLE papers ADD COLUMN IF NOT EXISTS is_scanned INTEGER DEFAULT 0",
@@ -691,6 +713,11 @@ def _init_pg_schema(pool) -> None:
         conn.raw.execute(
             "CREATE INDEX IF NOT EXISTS idx_papers_user_category "
             "ON papers(user_id, category)")
+        conn.raw.execute(
+            "CREATE INDEX IF NOT EXISTS idx_papers_user_cat_sub "
+            "ON papers(user_id, category, subcategory)")
+        conn.raw.execute(
+            "CREATE INDEX IF NOT EXISTS idx_rate_key_at ON rate_events(key, at)")
         # content_hash 唯一索引从「全局」改成「按用户」：多租户下两个用户可以
         # 各自上传同一篇论文，旧的全局唯一索引会误伤第二个人（提示词 4.1 明确要求）。
         # 按数据现状自适应：已有重复就降级成普通索引，去重后重启自动升级。
@@ -718,6 +745,29 @@ def _init_pg_schema(pool) -> None:
         # 旧的全局唯一索引必须拆掉，否则「B 上传 A 已传过的同一篇」会撞唯一约束
         conn.raw.execute("DROP INDEX IF EXISTS uq_papers_content_hash")
         conn.raw.execute("DROP INDEX IF EXISTS idx_papers_content_hash")
+        _migrate_legacy_categories(conn)
+
+
+def _migrate_legacy_categories(conn) -> None:
+    """把改造前的 7 个大类就地降级为「计算机科学」下的二级方向。
+
+    为什么放在 init_db 而不是只做成脚本：升级包直接覆盖上去、老库还在的时候，
+    如果不迁移，`?category=cs` 会一篇都筛不到——用户看到的是「文库空了」，
+    比报错更难排查。这两条 UPDATE 幂等（迁移后 category 已经是 'cs'，
+    不会再命中 IN 列表），所以每次启动跑一遍没有副作用。
+
+    `other` 保持 `other`，subcategory 留空——「未分类」和「计算机科学 ·
+    某个方向」是两件事，不能因为都是兜底值就合并。
+    """
+    legacy = ("ai_ml", "cv", "nlp", "systems", "data", "hci")
+    marks = ",".join("?" for _ in legacy)
+    conn.execute(
+        f"UPDATE papers SET subcategory=category, category='cs' "
+        f"WHERE category IN ({marks}) "
+        f"AND (subcategory IS NULL OR subcategory='')", legacy)
+    conn.execute(
+        "UPDATE papers SET subcategory='' "
+        "WHERE category='other' AND subcategory IS NULL")
 
 
 def query(sql: str, params: Iterable[Any] = ()) -> list[Any]:

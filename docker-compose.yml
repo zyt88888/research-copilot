@@ -1,6 +1,13 @@
 # ============================================================
 # 科研小助手 Agent · 一键部署（Docker Compose）
-# 在有 Docker Desktop 的机器上：docker compose up -d
+#
+#   docker compose up -d            # 生产：Caddy 终止 TLS，只暴露 80/443
+#   docker compose up -d web        # 本地：不启 Caddy，直接访问 :3000
+#
+# 拓扑：caddy(443) → web(3000) → backend(8000) → db(5432)
+# 只有 caddy 发布端口，其余三个都在 compose 内网里。改造前 db 的 5432 和
+# backend 的 8000 都直接映射到宿主机，且口令是 research/research —— 等于把
+# 数据库和未加 TLS 的 API 一起放到公网上。
 # ============================================================
 
 services:
@@ -14,8 +21,9 @@ services:
       POSTGRES_PASSWORD: research
     volumes:
       - ./data/pg:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
+    # 刻意不发布端口：数据库只在 compose 网络内可达。
+    # 需要本机连库排查时用 `docker compose exec db psql -U research`，
+    # 或临时加 `ports: ["127.0.0.1:5432:5432"]`（绑回环，别绑 0.0.0.0）。
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U research -d research"]
       interval: 10s
@@ -29,8 +37,9 @@ services:
       context: .
       dockerfile: Dockerfile.backend
     container_name: research-copilot-backend
-    ports:
-      - "8000:8000"
+    # 同上：不发布端口，只让 web 容器通过服务名访问。
+    expose:
+      - "8000"
     volumes:
       # 数据持久化：把宿主机 data/ 目录挂进容器
       - ./data:/app/data
@@ -64,8 +73,10 @@ services:
       context: .
       dockerfile: Dockerfile.web
     container_name: research-copilot-web
-    ports:
-      - "3000:3000"
+    # 只在内网暴露给 caddy；本地开发要直接访问时用 override 或
+    # `docker compose run --service-ports web`，别把 3000 长期挂到公网。
+    expose:
+      - "3000"
     depends_on:
       backend:
         condition: service_healthy
@@ -75,4 +86,21 @@ services:
       # 症状是页面能打开、所有 /api/* 全 502，登录页永远发不出验证码。
       # 只在服务端使用，不需要 NEXT_PUBLIC_ 前缀（也不会进客户端 bundle）。
       - BACKEND_INTERNAL=http://backend:8000
+    restart: unless-stopped
+
+  # ---- TLS 终止 + 安全响应头 ----
+  # 证书由 Caddy 自动申请续期。域名在 deploy/Caddyfile 里改。
+  caddy:
+    image: caddy:2-alpine
+    container_name: research-copilot-caddy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"      # HTTP/3
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy/data:/data
+      - ./data/caddy/config:/config
+    depends_on:
+      - web
     restart: unless-stopped

@@ -1,6 +1,7 @@
 """后端主入口。启动：python -m uvicorn app.main:app --reload --port 8000"""
 from __future__ import annotations
 
+import logging
 import sys
 import threading
 from pathlib import Path
@@ -23,16 +24,43 @@ from .api.papers import _ensure_worker, router as papers_router
 from .api.thumbnails import router as thumbnails_router
 from .api.tracking import router as tracking_router
 from .db import init_db
+from .deps import origin_allowed
 from .settings import CORS_ORIGINS
 from .services import embeddings, jobs, llm, nmt, purge, tracking, verify
 
 app = FastAPI(title="科研小助手 Agent", version="0.1.0")
+log = logging.getLogger("app.main")
 # 压缩：列表响应 100KB+、检索响应带原文引用，不压缩时这些 JSON 占满了
 # 带宽与序列化时间（阶段 4 压测：245KB → gzip 后约 20KB）。
 # SSE 走 StreamingResponse，GZipMiddleware 不会缓冲它，进度推送不受影响。
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS,
                    allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+
+
+@app.middleware("http")
+async def csrf_guard(request, call_next):
+    """所有非 GET 的 /api 请求都校验 Origin/Referer。
+
+    改造前这个校验挂在 `get_current_user` 里，看着「一处收口」，实际漏掉了
+    所有**匿名写接口**：`POST /api/auth/guest`、`/register`、`/login`、
+    `/verify/send` 都不经过鉴权依赖，于是 `Origin: https://evil.example.com`
+    能直接创建游客、发验证码（实测全部 200）。中间件按方法收口，与路由是否
+    需要登录无关，才不会因为「新加了一个公开写接口」而重新开洞。
+    """
+    if request.method in ("POST", "PUT", "PATCH", "DELETE") \
+            and request.url.path.startswith("/api/") \
+            and not origin_allowed(request):
+        from fastapi.responses import JSONResponse
+        # 线上排查必须能回答「拦的是谁」：只回 403 而不记录来源，会让人以为是
+        # 登录逻辑坏了。origin/host 都是请求方自己带的，不涉及任何凭据。
+        log.warning("来源校验失败 %s %s origin=%r host=%r xfh=%r",
+                    request.method, request.url.path,
+                    request.headers.get("origin"),
+                    request.headers.get("host"),
+                    request.headers.get("x-forwarded-host"))
+        return JSONResponse({"detail": "请求来源校验失败"}, status_code=403)
+    return await call_next(request)
 
 
 @app.on_event("startup")

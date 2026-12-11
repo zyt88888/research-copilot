@@ -66,16 +66,23 @@ def email_configured() -> bool:
 
 
 def sms_configured() -> bool:
-    """短信通道就绪判定：provider + 签名 + 模板齐全才算开通。"""
-    if SMS_PROVIDER in ("aliyun", "tencent"):
-        return bool(SMS_PROVIDER)
-    return False
+    """短信通道就绪判定。
+
+    判定逻辑只保留在 sms.is_configured() 一处：provider + 必填项 + SDK 三者齐全。
+    这里曾经只判 SMS_PROVIDER，结果是「填了 provider 但没配签名 / 没装 SDK」
+    时前端照样放开手机号，用户输完提交才炸——错在开闸的位置，不在发送逻辑。
+    """
+    from . import sms
+    return sms.is_configured()
 
 
 def channels() -> dict:
     """GET /api/auth/channels 的真实状态——前端据此决定手机号能不能点。"""
-    return {"email": email_configured(), "sms": sms_configured(),
-            "sms_provider": SMS_PROVIDER or None}
+    from . import sms
+    detail = sms.status()
+    return {"email": email_configured(), "sms": detail["ready"],
+            "sms_provider": SMS_PROVIDER or None,
+            "sms_missing": detail["missing"]}
 
 
 def _hash_code(code: str, account: str) -> str:
@@ -140,40 +147,65 @@ def issue(account: str, purpose: str, ip: str = "",
     if _count_recent(ip, 86400) >= IP_DAILY_LIMIT:
         raise VerifyError("该网络今日发送次数已达上限", 429, "IP_LIMIT")
 
-    code = f"{secrets.randbelow(10 ** 6):06d}"
-    from ..auth import iso_after
-    db.execute(
-        "INSERT INTO verification_codes (id,account,purpose,code_hash,sent_at,"
-        "expires_at,attempts,ip) VALUES (?,?,?,?,?,?,?,?)",
-        (uuid.uuid4().hex, account, purpose, _hash_code(code, account), now(),
-         iso_after(seconds=CODE_TTL_SECONDS), 0, ip or ""))
-
+    # 「发不发」必须先算，再决定落不落库。
+    # 改造前是先 INSERT 再判断 should_send：账号已存在时库里多一条永远用不到
+    # 的码，而它的存在让 check_cooldown 命中——用户点一次「获取验证码」就被
+    # 白锁 60 秒，且怎么点都不会收到信。这是「逻辑正确、体验死锁」的典型。
     should_send = True
     if send_policy in ("new", "existing"):
         exists = bool(db.query("SELECT 1 FROM users WHERE account=?", (account,)))
         should_send = (not exists) if send_policy == "new" else exists
 
-    if should_send:
-        if channel == "email":
+    if not should_send:
+        # 注册场景下邮箱已存在：发一封「你已注册」的提示信。
+        # 这样既不做账号枚举（只有邮箱主人才看得到），又不会让用户对着
+        # 「验证码已发送」干等——`/check-account` 接口因此可以彻底删掉。
+        if purpose == "register" and channel == "email":
             from . import mailer
             try:
-                mailer.send_code(account, code, purpose)
+                mailer.send_notice(account, "already_registered")
             except mailer.MailerError as exc:
-                log.warning("验证码发送失败 account=%s reason=%s",
-                            mask_account(account), exc.log_reason)
-                raise VerifyError(exc.user_message, 502, "SEND_FAILED") from exc
+                log.info("已注册提示信发送失败 account=%s reason=%s",
+                         mask_account(account), exc.log_reason)
+        log.info("按策略不发送 account=%s purpose=%s policy=%s",
+                 mask_account(account), purpose, send_policy)
+        return {"ok": True, "channel": channel, "cooldown": COOLDOWN_SECONDS}
+
+    code = f"{secrets.randbelow(10 ** 6):06d}"
+    from ..auth import iso_after
+    row_id = uuid.uuid4().hex
+    db.execute(
+        "INSERT INTO verification_codes (id,account,purpose,code_hash,sent_at,"
+        "expires_at,attempts,ip) VALUES (?,?,?,?,?,?,?,?)",
+        (row_id, account, purpose, _hash_code(code, account), now(),
+         iso_after(seconds=CODE_TTL_SECONDS), 0, ip or ""))
+
+    try:
+        if channel == "email":
+            from . import mailer
+            mailer.send_code(account, code, purpose)
         else:
             from . import sms
-            try:
-                sms.send_code(account, code)
-            except sms.SmsError as exc:
-                log.warning("短信发送失败 phone=%s reason=%s",
-                            mask_account(account), exc.log_reason)
-                raise VerifyError(exc.user_message, 502, "SEND_FAILED") from exc
+            sms.send_code(account, code)
+    except Exception as exc:  # noqa: BLE001 - 两类错误处理相同：删行 + 翻译
+        # 发信失败必须把刚插入的行删掉：否则用户看到「发送失败」重试时，
+        # 会被自己那条没发出去的码触发 60 秒冷却（改造前的 P1 缺陷）。
+        db.execute("DELETE FROM verification_codes WHERE id=?", (row_id,))
+        from . import mailer
+        if isinstance(exc, mailer.MailerError):
+            log.warning("验证码发送失败 account=%s reason=%s",
+                        mask_account(account), exc.log_reason)
+            raise VerifyError(exc.user_message, 502, "SEND_FAILED") from exc
+        from . import sms
+        if isinstance(exc, sms.SmsError):
+            log.warning("短信发送失败 phone=%s reason=%s",
+                        mask_account(account), exc.log_reason)
+            raise VerifyError(exc.user_message, 502, "SEND_FAILED") from exc
+        raise
 
     # 日志只记「发了、发给谁（脱敏）、什么通道」，验证码本身绝不落地
-    log.info("验证码已发送 account=%s purpose=%s channel=%s sent=%s",
-             mask_account(account), purpose, channel, should_send)
+    log.info("验证码已发送 account=%s purpose=%s channel=%s",
+             mask_account(account), purpose, channel)
     return {"ok": True, "channel": channel, "cooldown": COOLDOWN_SECONDS}
 
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import math
 import re
 import threading
@@ -171,17 +172,19 @@ def save_paper(user_id: str, parsed: dict, path: str, paper_id: str,
     归属，绝不允许「忘了传就写成公共数据」——那正是跨租户泄漏的起点。
     """
     pid = overwrite_id or paper_id
-    cat = category or {"category": "other", "source": "rule", "confidence": 0.0}
+    cat = category or {"category": "other", "subcategory": "",
+                       "source": "rule", "confidence": 0.0}
     if overwrite_id:
         # 重新解析同一篇时，用户手工改过的分类不能被机器覆盖。
         # 这里带 user_id 过滤：拿别人的 id 来 overwrite 只会查不到，落到下方
         # 的普通插入分支，paper_id 冲突时由唯一约束失败——不会改到别人的行。
         prev_rows = query(
-            "SELECT category, category_source FROM papers WHERE id=? AND user_id=?",
-            (pid, user_id))
+            "SELECT category, subcategory, category_source FROM papers "
+            "WHERE id=? AND user_id=?", (pid, user_id))
         if prev_rows and (prev_rows[0]["category_source"] or "") == "manual":
-            cat = {"category": prev_rows[0]["category"], "source": "manual",
-                   "confidence": 1.0}
+            cat = {"category": prev_rows[0]["category"],
+                   "subcategory": prev_rows[0]["subcategory"] or "",
+                   "source": "manual", "confidence": 1.0}
     scanned = bool(parsed.get("page_flags"))
     chunks = [c for c in parsed["chunks"]]
     keep = [c for c in chunks
@@ -208,8 +211,8 @@ def save_paper(user_id: str, parsed: dict, path: str, paper_id: str,
         conn.execute(
             "INSERT OR REPLACE INTO papers (id,user_id,title,authors,year,venue,abstract,"
             "doi,arxiv_id,filename,path,num_pages,content_hash,minhash,status,meta,"
-            "category,category_source,category_confidence,is_scanned,created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "category,subcategory,category_source,category_confidence,is_scanned,"
+            "created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (pid, user_id, parsed["title"],
              json.dumps(parsed.get("authors") or [], ensure_ascii=False),
              parsed.get("year"), parsed.get("venue"), parsed.get("abstract"),
@@ -222,7 +225,8 @@ def save_paper(user_id: str, parsed: dict, path: str, paper_id: str,
                          "file_sha256": parsed.get("file_sha256"),
                          "full_text_chars": parsed.get("full_text_chars")},
                         ensure_ascii=False),
-             cat["category"], cat["source"], float(cat.get("confidence") or 0),
+             cat["category"], cat.get("subcategory") or "",
+             cat["source"], float(cat.get("confidence") or 0),
              1 if scanned else 0, now()))
         conn.executemany(
             "INSERT OR REPLACE INTO chunks (id,user_id,paper_id,page,bbox,section,level,"
@@ -438,12 +442,13 @@ def resolve_pdf_path(meta: dict) -> str | None:
 # 折叠列表一行只显示「标题 + 分类 + 页数 + 状态」，展开才调 /summary 取其余字段。
 # 阶段 A 前列表把 meta 的 page_flags/toc 一起算出来（每篇都要读整份页面几何），
 # 541 页那篇光解析 json 就要几十毫秒，23 篇合起来响应体到 100KB 以上。
-_LIST_FIELDS = ("p.id,p.title,p.category,p.year,p.num_pages,p.status,"
+_LIST_FIELDS = ("p.id,p.title,p.category,p.subcategory,p.year,p.num_pages,p.status,"
                 "p.created_at,p.is_scanned")
 
 
 def list_papers_page(user_id: str, q: str | None = None, category: str | None = None,
-                     limit: int = 30, cursor: str | None = None) -> dict:
+                     limit: int = 30, cursor: str | None = None,
+                     subcategory: str | None = None) -> dict:
     """文库列表分页（阶段 A）：瘦字段 + 关键词/分类过滤 + 游标。
 
     游标用「已展示条数」的十进制串而不是 (created_at, id) 复合游标：
@@ -468,10 +473,16 @@ def list_papers_page(user_id: str, q: str | None = None, category: str | None = 
         where.append("(LOWER(p.title) LIKE ? OR LOWER(p.authors) LIKE ?)")
         params += [like, like]
     # 只有合法 key 才过滤：前端传个乱码进来不该变成「空文库」
-    from .classify import CATEGORY_LABELS
-    if category and category in CATEGORY_LABELS and category != "all":
+    from .taxonomy import DISCIPLINES, SUB_LABELS
+    if category and category in DISCIPLINES and category != "all":
         where.append("p.category = ?")
         params.append(category)
+    # 二级筛选：方向 key 全局唯一，因此可以单独使用（跨学科按方向筛）。
+    # 同时传一级时两者是 AND：前端只在选中某个学科后才显示它的方向，
+    # 正常不会矛盾；真矛盾时返回空集也符合「筛选」语义。
+    if subcategory and subcategory in SUB_LABELS:
+        where.append("p.subcategory = ?")
+        params.append(subcategory)
     clause = "WHERE " + " AND ".join(where)
     sql = (f"SELECT {_LIST_FIELDS},"
            f"EXISTS(SELECT 1 FROM translations t WHERE t.paper_id=p.id "
@@ -495,10 +506,32 @@ def list_papers_page(user_id: str, q: str | None = None, category: str | None = 
         d["is_scanned"] = bool(int(d.get("is_scanned") or 0))
         d["has_translation"] = bool(d.get("has_translation"))
         d["category"] = d.get("category") or "other"
+        d["subcategory"] = d.get("subcategory") or ""
         papers.append(d)
     nxt = offset + len(papers)
     return {"papers": papers, "total": total, "limit": limit,
             "next_cursor": str(nxt) if nxt < total else None}
+
+
+def count_papers(user_id: str) -> int:
+    """该用户论文篇数（配额检查用）。"""
+    rows = query("SELECT COUNT(*) AS n FROM papers WHERE user_id=?", (user_id,))
+    return int(rows[0]["n"] or 0) if rows else 0
+
+
+def user_storage_bytes(user_id: str) -> int:
+    """该用户所有论文文件的总字节数（配额检查用）。
+
+    按 `papers.path` 逐个 stat，而不是存一列 size：文件可能被外部删除或
+    替换，落库的 size 会变成谎言；stat 失败按 0 计（文件没了就不占空间）。
+    """
+    total = 0
+    for row in query("SELECT path FROM papers WHERE user_id=?", (user_id,)):
+        try:
+            total += os.path.getsize(row["path"] or "")
+        except OSError:
+            continue
+    return total
 
 
 def paper_summary(user_id: str, paper_id: str) -> dict | None:
@@ -510,7 +543,7 @@ def paper_summary(user_id: str, paper_id: str) -> dict | None:
     with get_conn() as conn:
         row = conn.execute(
             "SELECT id,title,abstract,authors,year,venue,arxiv_id,num_pages,"
-            "created_at,status,category,category_source,category_confidence,"
+            "created_at,status,category,subcategory,category_source,category_confidence,"
             "meta FROM papers WHERE id=? AND user_id=?", (paper_id, user_id)).fetchone()
     if not row:
         return None
@@ -522,6 +555,7 @@ def paper_summary(user_id: str, paper_id: str) -> dict | None:
     d["toc"] = [t for t in (meta.get("toc") or []) if isinstance(t, str)][:10]
     d["cover_url"] = f"/api/thumbnails/{paper_id}"
     d["category"] = d.get("category") or "other"
+    d["subcategory"] = d.get("subcategory") or ""
     d["category_source"] = d.get("category_source") or "rule"
     d["is_scanned"] = bool(meta.get("page_flags"))
     return d
@@ -595,14 +629,19 @@ def list_papers(user_id: str) -> list[dict]:
 
 
 def _list_bucket(user_id: str, q: str | None, category: str | None,
-                 limit: int, cursor: str | None) -> tuple:
-    return (user_id, q or "", category or "", int(limit or 30), str(cursor or ""))
+                 limit: int, cursor: str | None,
+                 subcategory: str | None = None) -> tuple:
+    # 二级必须进桶键：否则「计算机科学」和「计算机科学 + NLP」会共用一份
+    # 缓存字节，后者拿到前者的 23 条——缓存穿透成越权级的数据错误。
+    return (user_id, q or "", category or "", int(limit or 30),
+            str(cursor or ""), subcategory or "")
 
 
 
 def list_papers_payload(user_id: str, q: str | None = None,
                         category: str | None = None, limit: int = 30,
-                        cursor: str | None = None) -> bytes:
+                        cursor: str | None = None,
+                        subcategory: str | None = None) -> bytes:
     """返回列表接口的响应字节（已序列化），按「用户 + 版本号 + 查询参数」缓存。
 
     为什么缓存整份响应而不是只缓存行数据：阶段 4 压测实测，单次
@@ -619,7 +658,7 @@ def list_papers_payload(user_id: str, q: str | None = None,
     papers/refs 写操作时递增版本，跨进程可见。额外加 30s TTL 兜底，
     防止将来新增写路径漏掉 bump 时永久脏读。
     """
-    key = _list_bucket(user_id, q, category, limit, cursor)
+    key = _list_bucket(user_id, q, category, limit, cursor, subcategory)
     stamp = graph_version(user_id)
     bucket = _list_cache["buckets"].get(key)
     if bucket and bucket["stamp"] == stamp and time.time() - bucket["at"] < _LIST_TTL_S:
@@ -628,7 +667,7 @@ def list_papers_payload(user_id: str, q: str | None = None,
         bucket = _list_cache["buckets"].get(key)
         if bucket and bucket["stamp"] == stamp and time.time() - bucket["at"] < _LIST_TTL_S:
             return bucket["body"]
-        data = list_papers_page(user_id, q, category, limit, cursor)
+        data = list_papers_page(user_id, q, category, limit, cursor, subcategory)
         # ensure_ascii=False 与 FastAPI 默认的 JSONResponse 保持一致，
         # 否则中文标题与分类名会变成 \uXXXX，响应体积翻倍。
         body = json.dumps(data, ensure_ascii=False,
@@ -644,7 +683,8 @@ def list_papers_payload(user_id: str, q: str | None = None,
 
 def list_papers_gzip(user_id: str, q: str | None = None,
                      category: str | None = None, limit: int = 30,
-                     cursor: str | None = None) -> bytes:
+                     cursor: str | None = None,
+                     subcategory: str | None = None) -> bytes:
     """返回列表响应的 gzip 字节（与 payload 同一分桶缓存）。
 
     为什么要在缓存里预压缩：Starlette 的 GZipMiddleware 默认 `compresslevel=9`，
@@ -652,8 +692,8 @@ def list_papers_gzip(user_id: str, q: str | None = None,
     要占 5–7ms 单核时间，50 并发下列表 P95 因此被拉到 2s 以上（阶段 4 实测）。
     压缩结果只跟响应体有关，按同一版本号缓存后，热路径只剩一次内存拷贝。
     """
-    body = list_papers_payload(user_id, q, category, limit, cursor)
-    key = _list_bucket(user_id, q, category, limit, cursor)
+    body = list_papers_payload(user_id, q, category, limit, cursor, subcategory)
+    key = _list_bucket(user_id, q, category, limit, cursor, subcategory)
     with _list_lock:
         bucket = _list_cache["buckets"].get(key)
         if bucket and bucket.get("gz"):

@@ -31,7 +31,6 @@ PUBLIC = {
     "GET /api/health",              # 存活探针
     "GET /api/health/deep",         # 深度健康检查（只读诊断，无业务数据）
     "GET /api/auth/channels",       # 登录页要知道短信有没有开通
-    "GET /api/auth/check-account",  # 注册前查重
     "POST /api/auth/register",
     "POST /api/auth/login",
     "POST /api/auth/guest",         # 游客入口

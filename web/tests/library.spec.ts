@@ -48,16 +48,28 @@ test.describe("文库折叠列表", () => {
   test("分类筛选条能过滤并同步选中态", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator(".cat-tab").first()).toBeVisible();
-    const tabs = page.locator(".cat-tab");
+    const tabs = page.locator(".cat-bar .cat-tab");
     const n = await tabs.count();
-    expect(n).toBeGreaterThanOrEqual(8); // 全部 + 7 个大类
+    expect(n).toBeGreaterThanOrEqual(13); // 全部 + 12 个一级学科
 
-    await tabs.nth(1).click();   // 第 2 个是「人工智能与机器学习」
+    await tabs.nth(1).click();   // 第 2 个是「数学」（基础学科在前）
     await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
     await expect(page.locator(".row-count")).toContainText("共");
 
+    // 二级方向条：选中「计算机科学」后出现，且默认落在「全部方向」
+    await page.locator(".cat-bar .cat-tab", { hasText: "计算机科学" }).click();
+    const subbar = page.locator(".cat-subbar .cat-tab");
+    await expect(subbar.first()).toBeVisible();
+    await expect(subbar.first()).toHaveAttribute("aria-selected", "true");
+    expect(await subbar.count()).toBeGreaterThan(3);
+
+    // 点一个方向，列表仍能正常返回（不是空集报错）
+    await subbar.nth(1).click();
+    await expect(subbar.nth(1)).toHaveAttribute("aria-selected", "true");
+
     await tabs.first().click();  // 回到「全部」
     await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator(".cat-subbar")).toHaveCount(0);
   });
 
   test("375px 窄屏无横向溢出", async ({ page }) => {

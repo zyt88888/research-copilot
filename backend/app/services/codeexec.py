@@ -1,14 +1,16 @@
 """受限 Python 代码执行沙箱（供 Agent 做数据处理与图表生成）。
 
-隔离手段（演示级，不是容器级 jail）：
-1. 每次执行在独立的临时工作目录内，产物只写在该目录；
-2. 子进程 20 秒超时，超时直接 kill 整个进程树；
-3. 环境变量白名单，绝不透传 LLM_API_KEY 等任何密钥；
-4. `-I` 隔离模式，忽略 PYTHONPATH / 用户 site-packages 注入；
-5. 正则 + AST 双层静态检查：拦截危险模块导入、`__import__`/`eval`/`exec`
-   动态执行、双下划线属性逃逸链（`().__class__.__mro__` 等）；
-6. Linux 下通过 rlimit 限制 CPU 秒数与地址空间（Windows 依赖超时兜底）；
-7. stdout / stderr 截断，避免撑爆上下文。
+隔离手段（纵深四层，任何一层单独失效都还有下一层）：
+1. **模块白名单**：只允许科学计算栈（numpy/pandas/matplotlib/scipy 等），
+   `os`/`io`/`pathlib`/`sys`/`subprocess`/`socket` 进不来。改造前是黑名单，
+   实测 `os.open("C:/Windows/win.ini")` 五行就能读宿主文件——黑名单补不完。
+2. **运行时审计钩子**（`sandbox_runner.py`）：即使绕过第 1 层拿到 `os`，
+   每次 open/listdir/socket/subprocess 都会被 `sys.addaudithook` 拦下，
+   写只允许工作目录、读只允许工作目录 + Python + 字体目录。
+3. 独立临时工作目录 + 20 秒超时 kill 进程树 + 环境变量白名单（不透传密钥）
+   + `-I` 隔离模式。
+4. Linux 下 rlimit 限制 CPU 秒数与地址空间（Windows 靠超时兜底）；
+   stdout / stderr 截断，避免撑爆上下文。
 
 图片产物落在按用户分家的 `data/users/{uid}/artifacts/`，通过
 `/api/code/artifact/{name}` 访问。阶段 B 前这里是全局 `data/code_artifacts`，
@@ -37,20 +39,29 @@ MAX_OUT = 4000
 RLIMIT_CPU = 30
 RLIMIT_AS_BYTES = 3 << 30  # 3 GB 虚拟地址空间
 
-# 只拦“明显越界”的用法，属于防线而非安全边界；真正的隔离依赖容器与超时
-BLOCKED = re.compile(
-    r"\b(subprocess|socket|ctypes|multiprocessing|shutil\.rmtree|os\.system|"
-    r"os\.popen|os\.remove|os\.unlink|requests|urllib|httpx|ftplib|smtplib)\b")
-
-# AST 层：禁止导入的模块（动态执行、网络、进程、自省类）
-BLOCKED_MODULES = {
-    "subprocess", "socket", "ctypes", "multiprocessing", "requests", "urllib",
-    "httpx", "ftplib", "smtplib", "importlib", "runpy", "pty", "signal",
-    "webbrowser", "shutil",
+# 允许导入的模块（白名单）。只放「算数与画图」需要的东西：
+# 数据处理、统计、线性代数、绘图、时间处理。文件、网络、进程、动态导入
+# 一律不在名单里——这些正是改造前被绕过的入口。
+ALLOWED_MODULES = {
+    # 标准库：纯计算
+    "math", "cmath", "statistics", "random", "decimal", "fractions", "numbers",
+    "itertools", "functools", "operator", "collections", "heapq", "bisect",
+    "array", "copy", "string", "textwrap", "re", "json", "csv", "datetime",
+    "time", "calendar", "unicodedata", "typing", "dataclasses", "enum",
+    "abc", "contextlib", "warnings", "pprint", "difflib", "hashlib", "base64",
+    "__future__",
+    # 科学计算栈
+    "numpy", "pandas", "matplotlib", "scipy", "sympy", "seaborn",
 }
+# 曾经的模块黑名单保留在注释里，作为「为什么改白名单」的记录：
+# BLOCKED_MODULES = {subprocess, socket, ctypes, multiprocessing, requests,
+#                    urllib, httpx, ftplib, smtplib, importlib, runpy, pty,
+#                    signal, webbrowser, shutil}  ← 实测漏了 os / io / pathlib
 # AST 层：禁止调用的内建函数（动态代码执行与命名空间自省）
 BLOCKED_CALLS = {"eval", "exec", "compile", "__import__", "globals", "locals",
-                 "vars", "dir", "breakpoint", "input", "memoryview", "open"}
+                 "vars", "dir", "breakpoint", "input", "memoryview"}
+# 注：`open` 不在这里。open 本身不是越权，越权的是「打开工作目录之外的文件」，
+# 由 sandbox_runner 的审计钩子按 realpath 前缀判断，比一刀切禁用更有用。
 BLOCKED_ATTR_CALLS = {"system", "popen", "remove", "unlink", "rmtree", "exec"}
 # 只拦逃逸链相关的双下划线属性；__version__ / __name__ 等正常用法不受影响
 BLOCKED_DUNDERS = {
@@ -73,8 +84,9 @@ def _static_check(code: str) -> str | None:
                 else [node.module or ""]
             for n in names:
                 root = (n or "").split(".")[0]
-                if root in BLOCKED_MODULES:
-                    return f"禁止导入模块：{n}"
+                if root and root not in ALLOWED_MODULES:
+                    return (f"禁止导入模块：{n}"
+                            f"（沙箱只允许科学计算相关模块）")
         elif isinstance(node, ast.Call):
             f = node.func
             if isinstance(f, ast.Name) and f.id in BLOCKED_CALLS:
@@ -93,12 +105,19 @@ def _preexec_limits():  # pragma: no cover - 仅在 POSIX 子进程中执行
     resource.setrlimit(resource.RLIMIT_CPU, (RLIMIT_CPU, RLIMIT_CPU + 5))
     resource.setrlimit(resource.RLIMIT_AS, (RLIMIT_AS_BYTES, RLIMIT_AS_BYTES))
 
+# 注意：matplotlib 只在「需要画图」时才是硬依赖。改造前 PRELUDE 无条件 import，
+# 导致没装 matplotlib 的环境里连 `print(1+1)` 都跑不起来（requirements.txt
+# 一直没写 matplotlib，只有 Dockerfile 装了）。现在降级为可选：装了就配好中文
+# 字体，没装就跳过，纯计算代码照常执行。
 PRELUDE = """# -*- coding: utf-8 -*-
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-matplotlib.rcParams["font.sans-serif"] = ["Noto Sans CJK SC", "DejaVu Sans"]
-matplotlib.rcParams["axes.unicode_minus"] = False
+try:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    matplotlib.rcParams["font.sans-serif"] = ["Noto Sans CJK SC", "DejaVu Sans"]
+    matplotlib.rcParams["axes.unicode_minus"] = False
+except ImportError:
+    plt = None
 """
 
 
@@ -114,9 +133,9 @@ def run_code(user_id: str, code: str, timeout: int = TIMEOUT,
     code = (code or "").strip()
     if not code:
         return {"ok": False, "error": "代码为空"}
-    hit = BLOCKED.search(code)
-    if hit:
-        return {"ok": False, "error": f"出于安全考虑，禁止使用：{hit.group(1)}"}
+    # 正则那一层已经删掉：它挡的是「出现 os.system 这个词」，而真正的越界是
+    # os.open / Path.read_text —— 词面上都不含被拦的子串。现在靠白名单 +
+    # 运行时钩子，静态检查只负责给出「禁止导入 os」这种可读的错误。
     err = _static_check(code)
     if err:
         return {"ok": False, "error": f"出于安全考虑，{err}"}
@@ -144,6 +163,8 @@ def run_code(user_id: str, code: str, timeout: int = TIMEOUT,
         "PYTHONDONTWRITEBYTECODE": "1",
         "MPLBACKEND": "Agg",
     }
+    # -I 会忽略 PYTHONIOENCODING，所以编码靠命令行 -X utf8 保证；
+    # 下面这些变量是 Windows 解释器启动本身需要的，不是给用户代码用的。
     # Windows 上解释器启动依赖这些系统变量（缺 SYSTEMROOT 会直接初始化失败），
     # 但只透传系统级路径，绝不传递任何 API Key
     if os.name == "nt":
@@ -161,9 +182,11 @@ def run_code(user_id: str, code: str, timeout: int = TIMEOUT,
         def preexec():
             os.setsid()
             _preexec_limits()
+    runner = Path(__file__).with_name("sandbox_runner.py")
     try:
         proc = subprocess.run(
-            [sys.executable, "-I", "-u", str(script)],
+            [sys.executable, "-I", "-u", "-X", "utf8", str(runner),
+             str(script), str(workdir)],
             cwd=str(workdir), env=env, timeout=timeout,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             start_new_session=(preexec is None), preexec_fn=preexec,

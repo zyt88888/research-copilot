@@ -14,8 +14,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # 先装依赖（Docker 缓存层：requirements 不改就不重装）
 # 国内网络默认走清华 PyPI 镜像，可用 --build-arg PIP_INDEX_URL=... 覆盖
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-COPY backend/requirements.txt .
-RUN pip install --no-cache-dir --retries 5 --timeout 120 -r requirements.txt
+COPY backend/requirements.txt backend/requirements-ocr.txt backend/requirements-embed.txt ./
+RUN pip install --no-cache-dir --retries 5 --timeout 120 -r requirements.txt \
+ && pip install --no-cache-dir --retries 5 --timeout 120 -r requirements-ocr.txt \
+ && pip install --no-cache-dir --retries 5 --timeout 120 -r requirements-embed.txt
 
 # 再装可选依赖（按需开）
 # RUN pip install --no-cache-dir paddleocr paddlepaddle sentence-transformers

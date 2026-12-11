@@ -10,7 +10,8 @@ from fastapi.responses import StreamingResponse
 
 from ..db import execute, get_conn, loads, query
 from ..deps import get_current_user
-from ..services import agent, copilot, figures, graph, rag, survey, translate
+from ..services import agent, copilot, figures, graph, rag, ratelimit, survey, translate
+from ..settings import CHAT_PER_MINUTE
 from ..services.rag import answer as rag_answer
 
 router = APIRouter(tags=["chat"])
@@ -18,6 +19,12 @@ router = APIRouter(tags=["chat"])
 
 @router.post("/api/chat")
 def chat(payload: dict, user: dict = Depends(get_current_user)):
+    # 问答是唯一会真实调用 LLM 的高频接口，不限额等于把 API 额度交给任何人
+    # （游客也能拿到会话）。按人每分钟限次，正常使用碰不到。
+    ok, retry = ratelimit.hit(f"chat:{user['id']}", CHAT_PER_MINUTE, 60)
+    if not ok:
+        raise HTTPException(status_code=429,
+                            detail=f"提问过于频繁，请 {retry} 秒后再试")
     query = (payload.get("query") or "").strip()
     paper_ids = payload.get("paper_ids") or None
     if not query:

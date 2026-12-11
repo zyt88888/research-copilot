@@ -99,8 +99,10 @@ def test_list_endpoint_returns_prebuilt_json(stage4db, client):
     body = r.json()
     assert [p["id"] for p in body["papers"]] == ["p1"]
     row = body["papers"][0]
-    assert set(row) == {"id", "title", "category", "year", "num_pages", "status",
-                        "created_at", "is_scanned", "has_translation"}
+    # 两级分类后多了 subcategory：9 个瘦字段 → 10 个，其余契约不变
+    assert set(row) == {"id", "title", "category", "subcategory", "year",
+                        "num_pages", "status", "created_at", "is_scanned",
+                        "has_translation"}
     for gone in ("meta", "page_flags", "toc", "abstract", "authors"):
         assert gone not in row
     # ensure_ascii=False：中文在原始字节里就是中文，不是 \uXXXX

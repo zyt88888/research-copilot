@@ -3,213 +3,19 @@ import { apiBase } from "../lib/apiBase";
 import { apiFetch, apiJson, errorMessage, errorAdvice, subscribeJobEvents } from "../lib/http";
 import { caps } from "../lib/compat";
 import ConfirmDanger from "../components/ConfirmDanger";
-import CategoryBadge, { CATEGORY_LABELS } from "../components/CategoryBadge";
+import CategoryBadge from "../components/CategoryBadge";
+import CategoryBar from "../components/library/CategoryBar";
+import PaperCard from "../components/library/PaperCard";
+import MaintenancePanel, { type CacheKind } from "../components/library/MaintenancePanel";
+import { DISCIPLINES } from "../lib/taxonomy";
+import { listPapers, statusLabel, type Paper } from "../lib/library";
+import { forgetCovers } from "../lib/covers";
 import { useEffect, useState, useRef } from "react";
 import { Empty, ErrorState, Skeleton } from "../components/State";
 
-/** 列表行（阶段 A 瘦身后的 9 个字段）。 */
-type Paper = {
-  id: string; title: string; year: number | null; num_pages: number;
-  created_at: string; status: string;
-  category?: string; category_source?: string; category_confidence?: number;
-  is_scanned?: boolean; has_translation?: boolean;
-  // 以下字段只有展开行时由 /api/papers/{id}/summary 补齐
-  authors?: string[]; venue?: string; arxiv_id?: string | null;
-  abstract?: string; abstract_short?: string;
-  page_flags?: Record<number, string>;
-};
-
-type PaperPage = { papers: Paper[]; total: number; limit: number;
-  next_cursor: string | null };
-
-// 全局缩略图 URL 缓存——避免同一 paper_id 重复请求
-const coverCache = new Map<string, string>();
-const coverPending = new Map<string, Promise<string | null>>();
-
-// 封面请求并发闸门：首屏 N 张卡片不再一次性打满后端，最多同时 4 个请求。
-// 视口外的卡片由 IntersectionObserver 拦住，不进入队列。
-const COVER_MAX_CONCURRENT = 4;
-let coverActive = 0;
-const coverQueue: Array<() => void> = [];
-
-function pumpCoverQueue() {
-  while (coverActive < COVER_MAX_CONCURRENT && coverQueue.length) {
-    const run = coverQueue.shift()!;
-    coverActive++;
-    run();
-  }
-}
-
-function withCoverSlot<T>(task: () => Promise<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    coverQueue.push(() => {
-      task().then(resolve, reject).finally(() => {
-        coverActive--;
-        pumpCoverQueue();
-      });
-    });
-    pumpCoverQueue();
-  });
-}
-
-async function listPapers(opts: { category?: string; cursor?: string;
-                                    limit?: number } = {}): Promise<PaperPage> {
-  const qs = new URLSearchParams();
-  qs.set("limit", String(opts.limit ?? 30));
-  if (opts.category && opts.category !== "all") qs.set("category", opts.category);
-  if (opts.cursor) qs.set("cursor", opts.cursor);
-  const j = await apiJson<PaperPage>(`/api/papers?${qs.toString()}`);
-  return { papers: j.papers || [], total: j.total ?? 0,
-           limit: j.limit ?? 30, next_cursor: j.next_cursor ?? null };
-}
-
-async function loadCover(paperId: string): Promise<string | null> {
-  if (coverCache.has(paperId)) return coverCache.get(paperId)!;
-  if (coverPending.has(paperId)) return coverPending.get(paperId)!;
-  const p = withCoverSlot(async () => {
-    try {
-      const r = await apiFetch(`/api/thumbnails/${paperId}`, { cache: "force-cache" });
-      if (!r.ok) return null;
-      const j = await r.json();
-      const url = j.image_url ? `${apiBase()}${j.image_url}` : null;
-      if (url) coverCache.set(paperId, url);
-      return url;
-    } catch { return null; }
-  });
-  coverPending.set(paperId, p);
-  return p;
-}
-
-/** 单篇论文卡片：独立 Hook 懒加载封面。 */
-function PaperCard({ p, onDelete, selected, onToggle }: {
-  p: Paper; onDelete?: (p: Paper) => void;
-  selected?: boolean; onToggle?: (id: string) => void;
-}) {
-  const [coverUrl, setCoverUrl] = useState<string | null>(null);
-  const [coverLoading, setCoverLoading] = useState(true);
-  const [coverFailed, setCoverFailed] = useState(false);
-  const coverRef = useRef<HTMLDivElement>(null);
-  const scanned = Object.keys(p.page_flags || {}).length > 0;
-
-  useEffect(() => {
-    let alive = true;
-    const url = coverCache.get(p.id);
-    if (url) { setCoverUrl(url); setCoverLoading(false); return; }
-    // 视口懒加载：封面进入视口（提前 200px 预热）才发起请求；
-    // 视口外的卡片完全不占用请求配额，避免首屏 N 个并发。
-    let started = false;
-    const load = () => {
-      if (started || !alive) return;
-      started = true;
-      loadCover(p.id).then(u => {
-        if (!alive) return;
-        if (u) setCoverUrl(u); else setCoverFailed(true);
-        setCoverLoading(false);
-      });
-    };
-    const el = coverRef.current;
-    if (typeof IntersectionObserver !== "undefined" && el) {
-      const io = new IntersectionObserver((entries) => {
-        if (entries.some(e => e.isIntersecting)) { io.disconnect(); load(); }
-      }, { rootMargin: "200px" });
-      io.observe(el);
-      return () => { alive = false; io.disconnect(); };
-    }
-    // 老浏览器降级：浏览器空闲时加载
-    const fallback = () => {
-      if ("requestIdleCallback" in window) {
-        (window as any).requestIdleCallback(load, { timeout: 3000 });
-      } else {
-        setTimeout(load, 200);
-      }
-    };
-    fallback();
-    return () => { alive = false; };
-  }, [p.id]);
-
-  // 占位字母：取标题第一个大写字母（跳过 "The"/"A"/"An"/"On"/"Towards"/"A New" 等冠词）
-  const phLetter = (() => {
-    const skip = /^(the|a|an|on|in|towards|toward|a new|a survey of|beyond|exploring|rethinking)/i;
-    const t = (p.title || "").trim().replace(skip, "").trim();
-    const m = t.match(/[A-Za-z]/);
-    return m ? m[0].toUpperCase() : "📄";
-  })();
-
-  return (
-    <article key={p.id} className="paper" data-scanned={scanned}
-      style={{ position: "relative" }}>
-      {onToggle && (
-        <label title="选中以批量删除"
-          style={{ position: "absolute", top: 8, left: 8, zIndex: 2,
-            background: "rgba(255,255,255,.92)", borderRadius: 6, padding: "2px 4px" }}>
-          <input type="checkbox" checked={!!selected} onChange={() => onToggle(p.id)}
-            aria-label={`选中 ${p.title || p.id}`} />
-        </label>
-      )}
-      {/* 封面 */}
-      <div className="cover" ref={coverRef}>
-        {coverLoading && <div className="cover-sk" />}
-        {coverUrl && (
-          <img
-            src={coverUrl}
-            alt={`${p.title} 第一页封面`}
-            className={scanned ? "scanned" : ""}
-            loading="lazy"
-            decoding="async"
-            onError={() => { setCoverUrl(null); setCoverFailed(true); }}
-          />
-        )}
-        {!coverLoading && (coverFailed || !coverUrl) && (
-          <span className="cover-ph">{phLetter}</span>
-        )}
-      </div>
-
-      {/* 内容 */}
-      <div className="body">
-        <h3>{p.title || "(未命名)"}</h3>
-        <div className="meta">
-          {(p.authors || []).slice(0, 3).join(", ")} · {p.year || "n.d."}
-          {p.venue && ` · ${p.venue}`}
-        </div>
-        <div className="stats">
-          {p.arxiv_id && <span className="chip">{p.arxiv_id}</span>}
-          <span className="chip">{p.num_pages} 页</span>
-          {p.has_translation && <span className="chip" title="已生成中文译文，点击阅读可对照查看">🇨🇳 双语</span>}
-          {scanned
-            ? <span className="chip warn">含扫描页</span>
-            : <span className="chip ok">原生文本</span>}
-        </div>
-        <div className="row" style={{ marginTop: 10, gap: 6 }}>
-          <a className="btn ghost" style={{ flex: 1, textAlign: "center" }}
-            href={`/chat?id=${p.id}`}>💬 问答</a>
-          <a className="btn ghost" style={{ flex: 1, textAlign: "center" }}
-            href={`/reader?id=${p.id}`}>📖 阅读</a>
-          {onDelete && (
-            <button className="btn ghost" title="从文库删除这篇论文"
-              aria-label={`删除 ${p.title || p.id}`}
-              onClick={() => onDelete(p)}
-              style={{ flex: "0 0 auto", padding: "4px 10px", color: "#dc2626",
-                borderColor: "#fecaca", whiteSpace: "nowrap" }}>
-              删除
-            </button>
-          )}
-        </div>
-      </div>
-    </article>
-  );
-}
-
-
-/** 列表行的状态标签：只保留用户能理解的四种，其余归为「处理中」。 */
-function statusLabel(status?: string): string {
-  switch (status) {
-    case "ready": return "可阅读";
-    case "processing": return "处理中";
-    case "failed": return "失败";
-    case "duplicate": return "重复";
-    default: return "处理中";
-  }
-}
+// 列表、卡片、筛选条都拆到了独立模块：这个文件只负责「组合 + 编排」。
+// 类型与请求在 lib/library.ts，封面在 lib/covers.ts，
+// 单卡与两级筛选条在 components/library/ 下。
 
 export default function LibraryPage() {
   const [papers, setPapers] = useState<Paper[]>([]);
@@ -217,6 +23,8 @@ export default function LibraryPage() {
   const [total, setTotal] = useState(0);
   const [cursor, setCursor] = useState<string | null>(null);
   const [category, setCategory] = useState<string>("all");
+  // 二级方向：只在一级学科选中且该学科有方向时才有意义
+  const [subcategory, setSubcategory] = useState<string>("");
   const [expanded, setExpanded] = useState<string | null>(null);   // accordion：同时只开一行
   const [summaries, setSummaries] = useState<Record<string, Paper>>({});
   const [loadingMore, setLoadingMore] = useState(false);
@@ -232,11 +40,6 @@ export default function LibraryPage() {
   const [uploadErr, setUploadErr] = useState<string | null>(null);
   const [uploadDone, setUploadDone] = useState<string | null>(null);  // 完成提示
   // 派生缓存清理：两步确认，translate/figure/thumb 三类
-  const [cacheKind, setCacheKind] = useState<"figures" | "translations" | "thumbnails" | null>(null);
-  const [cacheStep, setCacheStep] = useState<0 | 1 | 2>(0);
-  const [cacheBusy, setCacheBusy] = useState(false);
-  const [cacheErr, setCacheErr] = useState<string | null>(null);
-  const [cacheMsg, setCacheMsg] = useState<string | null>(null);
   const [dup, setDup] = useState<any>(null);
   const [diff, setDiff] = useState<any>(null);
   const [drag, setDrag] = useState(false);
@@ -325,7 +128,7 @@ export default function LibraryPage() {
     if (!silent) setLoading(true);
     setLoadErr(null);
     try {
-      const page = await listPapers({ category, limit: 30 });
+      const page = await listPapers({ category, subcategory, limit: 30 });
       setPapers(page.papers);
       setTotal(page.total);
       setCursor(page.next_cursor);
@@ -338,13 +141,19 @@ export default function LibraryPage() {
 
   // 换分类就重新取第一页。分类过滤放在服务端而不是前端：
   // 文库一页只加载 30 条，纯前端筛选只能在「已加载」里筛，200 篇时会漏。
-  useEffect(() => {    refresh();    setExpanded(null);  }, [category]);
+  useEffect(() => {    refresh();    setExpanded(null);  }, [category, subcategory]);
+
+  // 缓存清理完成后的连带效应：封面 URL 变了要丢缓存，译文没了「双语」徽标要消失。
+  async function onCacheCleared(kind: CacheKind) {
+    if (kind === "thumbnails") forgetCovers();
+    if (kind === "translations") await refresh(true);
+  }
 
   async function loadMore() {
     if (!cursor || loadingMore || loading) return;
     setLoadingMore(true);
     try {
-      const page = await listPapers({ category, cursor, limit: 30 });
+      const page = await listPapers({ category, subcategory, cursor, limit: 30 });
       setPapers(prev => {
         const seen = new Set(prev.map(p => p.id));
         return [...prev, ...page.papers.filter(p => !seen.has(p.id))];
@@ -383,18 +192,19 @@ export default function LibraryPage() {
     }
   }
 
-  async function changeCategory(id: string, next: string) {
-    const prev = papers.find(p => p.id === id)?.category;
-    setPapers(list => list.map(p => p.id === id
-      ? { ...p, category: next, category_source: "manual" } : p));
-    setSummaries(map => map[id]
-      ? { ...map, [id]: { ...map[id], category: next, category_source: "manual" } }
-      : map);
+  async function changeCategory(id: string, next: string, nextSub: string) {
+    const prevRow = papers.find(p => p.id === id);
+    const prev = prevRow?.category;
+    const prevSub = prevRow?.subcategory;
+    const patch = { category: next, subcategory: nextSub,
+                    category_source: "manual" as const };
+    setPapers(list => list.map(p => p.id === id ? { ...p, ...patch } : p));
+    setSummaries(map => map[id] ? { ...map, [id]: { ...map[id], ...patch } } : map);
     try {
       const r = await apiFetch(`/api/papers/${id}/category`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ category: next }),
+        body: JSON.stringify({ category: next, subcategory: nextSub }),
       });
       if (!r.ok) {
         const j = await r.json().catch(() => ({} as any));
@@ -403,7 +213,7 @@ export default function LibraryPage() {
     } catch (e) {
       // 回滚乐观更新，并把原因说清楚
       setPapers(list => list.map(p => p.id === id
-        ? { ...p, category: prev } : p));
+        ? { ...p, category: prev, subcategory: prevSub } : p));
       setToast(`分类保存失败：${e instanceof Error ? e.message : String(e)}`);
     }
   }
@@ -441,22 +251,22 @@ export default function LibraryPage() {
     try {
       if (delTarget && !clearAll) {
         await apiJson(`/api/papers/${delTarget.id}`, { method: "DELETE" });
-        coverCache.delete(delTarget.id);
+        forgetCovers([delTarget.id]);
       } else if (clearAll) {
         await apiJson("/api/papers", { method: "DELETE" });
-        coverCache.clear();
+        forgetCovers();
       } else {
         const j = await apiJson<{ results: { id: string; ok: boolean; error?: string }[] }>(
           "/api/papers/batch-delete",
           { method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ids }) });
         const failed = j.results.filter(r => !r.ok);
-        failed.forEach(r => coverCache.delete(r.id));
+        forgetCovers(failed.map(r => r.id));
         if (failed.length) {
           setPapers(ps => [...ps, ...snapshot.filter(p => failed.some(f => f.id === p.id))]);
           throw new Error(failed.map(f => `${f.id}: ${f.error}`).join("；"));
         }
-        ids.forEach(id => coverCache.delete(id));
+        forgetCovers(ids);
       }
       setToast(`✓ 已删除 ${ids.length} 篇论文`);
       setDelStep(0); setDelTarget(null); setDelIds(null); setClearAll(false);
@@ -465,28 +275,6 @@ export default function LibraryPage() {
       setPapers(snapshot);
       setDelErr(errorMessage(e));
     } finally { setDeleting(false); }
-  }
-
-  const cacheLabels: Record<string, string> = {
-    figures: "图表裁剪缓存", translations: "中文译文缓存", thumbnails: "封面缩略图缓存",
-  };
-  function openCacheClear(kind: "figures" | "translations" | "thumbnails") {
-    setCacheKind(kind); setCacheStep(1); setCacheErr(null); setCacheMsg(null);
-  }
-  async function performCacheClear() {
-    if (!cacheKind) return;
-    setCacheBusy(true); setCacheErr(null);
-    try {
-      const j = await apiJson<any>(`/api/cache/clear?kind=${cacheKind}`, { method: "POST" });
-      const n = j.deleted_rows ?? j.files ?? 0;
-      setCacheMsg(`✓ 已清理${cacheLabels[cacheKind]}：${n}${j.deleted_rows != null ? " 行" : " 个文件"}`);
-      setCacheStep(0); setCacheKind(null);
-      if (cacheKind === "thumbnails") coverCache.clear();
-      if (cacheKind === "translations") await refresh(true);
-      setTimeout(() => setCacheMsg(null), 6000);
-    } catch (e) {
-      setCacheErr(errorMessage(e));
-    } finally { setCacheBusy(false); }
   }
 
   // 任务条：DB 持久化，刷新/切页后仍在。
@@ -879,23 +667,7 @@ export default function LibraryPage() {
         </div>
       </section>
 
-      <section className="card">
-        <h3 style={{ marginTop: 0 }}>🧹 维护 / 清理派生缓存</h3>
-        <p style={{ color: "var(--ink-3)", fontSize: 12.5 }}>
-          缓存均可从原文重建；清理译文会删除库中全部中文译文，需两步确认。
-        </p>
-        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-          <button className="btn ghost" disabled={cacheBusy}
-            onClick={() => openCacheClear("figures")}>清理图表缓存</button>
-          <button className="btn ghost" disabled={cacheBusy}
-            onClick={() => openCacheClear("translations")}>清理译文缓存</button>
-          <button className="btn ghost" disabled={cacheBusy}
-            onClick={() => openCacheClear("thumbnails")}>清理封面缓存</button>
-        </div>
-        {cacheMsg && (
-          <div style={{ marginTop: 10, fontSize: 12.5, color: "#047857" }}>{cacheMsg}</div>
-        )}
-      </section>
+      <MaintenancePanel onCleared={onCacheCleared} />
 
       <section className="card">
         <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
@@ -931,16 +703,11 @@ export default function LibraryPage() {
           </div>
         ) : (
         <>
-          <div className="cat-bar" role="tablist" aria-label="按分类筛选">
-            <button role="tab" aria-selected={category === "all"}
-              className={`cat-tab${category === "all" ? " active" : ""}`}
-              onClick={() => setCategory("all")}>全部</button>
-            {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
-              <button key={key} role="tab" aria-selected={category === key}
-                className={`cat-tab${category === key ? " active" : ""}`}
-                onClick={() => setCategory(key)}>{label}</button>
-            ))}
-          </div>
+          <CategoryBar category={category} subcategory={subcategory}
+            onSelect={(nextCat, nextSub) => {
+              setCategory(nextCat);
+              setSubcategory(nextSub);
+            }} />
 
           <div className="paper-list" style={{ marginTop: 10 }}>
             {papers.map((p, idx) => {
@@ -958,7 +725,8 @@ export default function LibraryPage() {
                     <span className="row-idx">{idx + 1}</span>
                     <span className="row-caret" aria-hidden>{open ? "▾" : "▸"}</span>
                     <span className="row-title">{p.title || "(未命名)"}</span>
-                    <CategoryBadge category={p.category} source={p.category_source} short />
+                    <CategoryBadge category={p.category} subcategory={p.subcategory}
+                      source={p.category_source} short />
                     <span className="row-pages">{p.num_pages} 页</span>
                     <span className="row-status" data-s={p.status}>{statusLabel(p.status)}</span>
                   </button>
@@ -974,14 +742,28 @@ export default function LibraryPage() {
                             <div className="row-cat-line">
                               <span className="row-cat-label">分类</span>
                               <CategoryBadge category={full.category}
+                                subcategory={full.subcategory}
                                 source={full.category_source} />
-                              <select className="row-cat-select" value={full.category || "other"}
-                                aria-label="修改分类"
-                                onChange={e => changeCategory(p.id, e.target.value)}>
-                                {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
-                                  <option key={key} value={key}>{label}</option>
+                              <select className="row-cat-select"
+                                value={full.category || "other"} aria-label="修改学科"
+                                onChange={e => changeCategory(p.id, e.target.value, "")}>
+                                {DISCIPLINES.map(d => (
+                                  <option key={d.key} value={d.key}>{d.label}</option>
                                 ))}
                               </select>
+                              {(DISCIPLINES.find(d => d.key === (full.category || "other"))
+                                ?.subs.length || 0) > 0 && (
+                                <select className="row-cat-select"
+                                  value={full.subcategory || ""} aria-label="修改方向"
+                                  onChange={e => changeCategory(
+                                    p.id, full.category || "other", e.target.value)}>
+                                  <option value="">（不分方向）</option>
+                                  {(DISCIPLINES.find(d => d.key === (full.category || "other"))
+                                    ?.subs || []).map(s => (
+                                    <option key={s.key} value={s.key}>{s.label}</option>
+                                  ))}
+                                </select>
+                              )}
                               <span className="row-cat-src">
                                 {full.category_source === "manual" ? "手动指定"
                                   : full.category_source === "llm" ? "模型判定"
@@ -1061,31 +843,6 @@ export default function LibraryPage() {
               </div>
             )}
           </>}
-        />
-      )}
-      {cacheStep === 1 && cacheKind && (
-        <ConfirmDanger
-          title={`清理${cacheLabels[cacheKind]}？`}
-          confirmLabel="继续"
-          busy={cacheBusy} err={cacheErr}
-          onCancel={() => { setCacheStep(0); setCacheKind(null); setCacheErr(null); }}
-          onConfirm={() => { setCacheErr(null); setCacheStep(2); }}
-          detail={<>
-            将清理全部{cacheLabels[cacheKind]}
-            {cacheKind === "translations" && "（论文正文与 PDF 不受影响）"}。
-            派生数据可按需重建。
-          </>}
-        />
-      )}
-      {cacheStep === 2 && cacheKind && (
-        <ConfirmDanger
-          title="最后确认"
-          confirmLabel="确认清理"
-          requireText="清理"
-          busy={cacheBusy} err={cacheErr}
-          onCancel={() => { setCacheStep(0); setCacheKind(null); setCacheErr(null); }}
-          onConfirm={performCacheClear}
-          detail={<>请输入「清理」以确认清理{cacheLabels[cacheKind]}。</>}
         />
       )}
     </div>

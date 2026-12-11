@@ -405,27 +405,13 @@ function RegisterForm({
   const { left: countdown, start: startCountdown } = useCountdown();
 
   // 查重的「最后一次输入」标记：失焦查重是异步的，用户改完账号再回来时，
-  // 旧请求的响应可能后到，不比对就会给新账号贴上旧账号的「已注册」。
-  const checkSeq = useRef("");
 
   const type = detectAccountType(account);
 
-  async function checkAccount() {
-    const v = account.trim();
-    checkSeq.current = v;
-    // 只在邮箱格式下查：手机号通道未开通时注册页根本提交不了手机号
-    if (detectAccountType(v) !== "email") return;
-    try {
-      const r = await apiJson<{ available: boolean; account: string }>(
-        `/api/auth/check-account?account=${encodeURIComponent(v)}`,
-      );
-      if (checkSeq.current !== v || r.available) return;
-      // 只提示「已注册」，不提其它信息；用户仍可改账号继续填
-      setFieldErr((prev) => ({ ...prev, account: "该邮箱已注册，请直接登录" }));
-    } catch {
-      // 查重失败不阻塞注册：后端在提交时还有唯一约束兜底（409）
-    }
-  }
+  // 这里曾有「失焦调 /api/auth/check-account 查重」，随接口一起删除：
+  // 那是个免鉴权、无限流的账号枚举口子（输入任意邮箱即可判断是否注册）。
+  // 现在已注册的邮箱点「获取验证码」会收到一封「该邮箱已注册」的提示信，
+  // 只有邮箱主人看得到，界面上一律显示「若未注册，验证码已发送」。
   const pw = useMemo(() => strength(password), [password]);
   const pwCheck = useMemo(() => validatePassword(password), [password]);
 
@@ -541,7 +527,6 @@ function RegisterForm({
             placeholder={channels.sms ? "you@example.com 或 手机号" : "you@example.com"}
             value={account}
             aria-invalid={!!fieldErr.account}
-            onBlur={checkAccount}
             onChange={(e) => {
               setAccount(e.target.value);
               setCodeMsg("");

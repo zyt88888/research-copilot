@@ -24,9 +24,10 @@ from pydantic import BaseModel
 
 from ..db import get_conn
 from ..deps import get_current_user
-from ..settings import EMBEDDING_DIM, user_subdir
+from ..settings import (EMBEDDING_DIM, MAX_PAPERS_PER_USER,
+                        MAX_STORAGE_MB_PER_USER, user_subdir)
 from ..services import (citation_quality, classify, dedup, drill, figures, jobs, parse_worker,
-                        pdf_parser, store)
+                        pdf_parser, store, taxonomy)
 
 router = APIRouter(prefix="/api/papers", tags=["papers"])
 
@@ -121,8 +122,8 @@ def _check_cancel(job_id: str) -> None:
 
 @router.get("")
 def list_(request: Request, q: str | None = None, category: str | None = None,
-          cursor: str | None = None, limit: int = 30,
-          user: dict = Depends(get_current_user)):
+          subcategory: str | None = None, cursor: str | None = None,
+          limit: int = 30, user: dict = Depends(get_current_user)):
     """文库列表：瘦字段 + 关键词/分类过滤 + 游标分页。
 
     阶段 A 起返回体只含 9 个字段（id/title/category/year/num_pages/status/
@@ -133,30 +134,33 @@ def list_(request: Request, q: str | None = None, category: str | None = None,
     （22ms/次），响应体已在 `store.list_papers_payload()` 里按「版本号 + 参数」
     缓存好。支持 gzip 时直接返回预压缩字节，不再让中间件逐请求压 level-9。
 
-    参数：`q` 标题/作者模糊匹配（不区分大小写）；`category` 只接受 7 个大类的
-    key（非法值当「全部」）；`limit` 默认 30、上限 100；`cursor` 是上一页返回的
-    `next_cursor`（已展示条数的十进制串，为空表示从头开始）。
+    参数：`q` 标题/作者模糊匹配（不区分大小写）；`category` 是一级学科 key、
+    `subcategory` 是二级方向 key，两者都可单独使用，非法值一律当「未选」而不是
+    返回空集；`limit` 默认 30、上限 100；`cursor` 是上一页返回的 `next_cursor`
+    （已展示条数的十进制串，为空表示从头开始）。
     """
     if "gzip" in (request.headers.get("accept-encoding") or "").lower():
         return Response(content=store.list_papers_gzip(user["id"], q, category,
-                                                       limit, cursor),
+                                                       limit, cursor, subcategory),
                         media_type="application/json",
                         headers={"Content-Encoding": "gzip",
                                  "Vary": "Accept-Encoding"})
     return Response(content=store.list_papers_payload(user["id"], q, category,
-                                                      limit, cursor),
+                                                      limit, cursor, subcategory),
                     media_type="application/json")
 
 
 @router.get("/categories")
 def list_categories(user: dict = Depends(get_current_user)):
-    """分类字典：前端筛选条直接按这个渲染，避免前后端各写一份中文名。
+    """分类字典（两级树）：前端筛选条直接按这个渲染，避免前后端各写一份中文名。
 
-    内容本身是固定的 7 个大类（不含任何用户数据），但仍要求登录：业务接口
-    一律挂在鉴权之后，避免「这个没数据所以不用鉴权」的口子被后来人照抄。
+    返回 `{categories: [{key,label,subs:[{key,label}]}]}`：一级是学科
+    （数学/物理/计算机…），二级是学科内的方向。`other` 的 subs 为空数组。
+
+    内容本身固定、不含任何用户数据，但仍要求登录：业务接口一律挂在鉴权之后，
+    避免「这个没数据所以不用鉴权」的口子被后来人照抄。
     """
-    return {"categories": [{"key": k, "label": v}
-                           for k, v in classify.CATEGORY_LABELS.items()]}
+    return {"categories": taxonomy.catalog()}
 
 
 @router.get("/{paper_id}/summary")
@@ -179,15 +183,25 @@ def update_category(paper_id: str, payload: dict,
     """
     if not store.paper_meta(user["id"], paper_id, columns="id"):
         raise HTTPException(status_code=404, detail="论文不存在")
-    category = str((payload or {}).get("category") or "")
-    if category not in classify.CATEGORY_LABELS:
-        raise HTTPException(status_code=400,
-                            detail="分类只能是：" + "、".join(classify.CATEGORIES))
-    classify.set_manual(user["id"], paper_id, category)
+    body = payload or {}
+    category = str(body.get("category") or "")
+    subcategory = str(body.get("subcategory") or "")
+    # 只传二级也接受（前端从方向芯片进来时可能只带方向）：由 taxonomy 补一级。
+    # 两级都非法才 400，且错误信息给出可选值，避免前端自己维护一份中文名。
+    cat, sub = taxonomy.normalize(category, subcategory)
+    if cat == "other" and category not in ("other", ""):
+        raise HTTPException(
+            status_code=400,
+            detail="一级学科只能是：" + "、".join(taxonomy.DISCIPLINES_KEYS))
+    if subcategory and not sub:
+        raise HTTPException(
+            status_code=400,
+            detail=f"方向「{subcategory}」不属于「{taxonomy.DISCIPLINE_LABELS[cat]}」")
+    classify.set_manual(user["id"], paper_id, cat, sub)
     store.bump_graph_version(user["id"])
     store.reset_list_cache(user["id"])
-    return {"ok": True, "paper_id": paper_id, "category": category,
-            "category_source": "manual"}
+    return {"ok": True, "paper_id": paper_id, "category": cat,
+            "subcategory": sub, "category_source": "manual"}
 
 
 @router.get("/stats")
@@ -529,6 +543,19 @@ def upload(file: UploadFile = File(...), overwrite_id: str | None = Form(None),
     name = Path(file.filename or "paper.pdf").name
     if not name.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="仅支持 PDF")
+    # 配额：先查再收文件，避免把 200MB 读进磁盘之后才拒绝。
+    # 覆盖上传（overwrite_id）不占新额度，跳过篇数检查。
+    if not overwrite_id:
+        used = store.count_papers(user["id"])
+        if MAX_PAPERS_PER_USER and used >= MAX_PAPERS_PER_USER:
+            raise HTTPException(
+                status_code=413,
+                detail=f"文库已达 {MAX_PAPERS_PER_USER} 篇上限，请先删除不再需要的论文")
+    used_bytes = store.user_storage_bytes(user["id"])
+    if MAX_STORAGE_MB_PER_USER and used_bytes >= MAX_STORAGE_MB_PER_USER * 1024 * 1024:
+        raise HTTPException(
+            status_code=413,
+            detail=f"存储空间已达 {MAX_STORAGE_MB_PER_USER}MB 上限，请先删除论文")
     # 文件落到 data/users/{uid}/uploads（泄漏点 9）：全局 uploads 目录下
     # 文件名是 {paper_id}_{原名}，只要知道 id 就能猜到路径，磁盘层先分家。
     out_dir = user_subdir(user["id"], "uploads")
@@ -580,8 +607,8 @@ def _classify_parsed(parsed: dict) -> dict:
             parsed.get("title") or "", parsed.get("abstract") or "",
             classify.sections_of(parsed.get("chunks")))
     except Exception:
-        return {"category": "other", "source": "rule", "confidence": 0.0,
-                "reason": "分类异常，退回其他"}
+        return {"category": "other", "subcategory": "", "source": "rule",
+                "confidence": 0.0, "reason": "分类异常，退回其他"}
 
 
 def _ingest_sync(user_id: str, save_path: Path, name: str, pid: str,

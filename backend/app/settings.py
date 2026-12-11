@@ -110,3 +110,22 @@ SMS_APP_ID = os.getenv("SMS_APP_ID", "").strip()
 SMS_ACCESS_KEY_ID = os.getenv("SMS_ACCESS_KEY_ID", "").strip()
 SMS_ACCESS_KEY_SECRET = os.getenv("SMS_ACCESS_KEY_SECRET", "").strip()
 SMS_REGION = os.getenv("SMS_REGION", "ap-guangzhou")
+
+# ---- 反向代理与配额 ----
+# 只有来自这些地址的请求才相信 X-Forwarded-For。默认包含回环与私有网段：
+# docker-compose 里后端只在内网、由 web 容器（同网段）转发，属于这个范围。
+# 若把后端直接暴露到公网，必须把这里收窄成实际的反代地址，否则攻击者
+# 每次伪造一个 XFF 就能绕过所有按 IP 的限流（这是改造前实测能绕过的点）。
+TRUSTED_PROXIES = tuple(
+    p.strip() for p in os.getenv(
+        "TRUSTED_PROXIES",
+        "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16").split(",")
+    if p.strip())
+
+# 配额（0 表示不限）。默认值按「一个人正常科研用量」留足余量，
+# 目的是拦住「无限注册游客 → 无限上传 → 磁盘打满」这类滥用，不是卡正常用户。
+GUEST_PER_IP_HOUR = int(os.getenv("GUEST_PER_IP_HOUR", "5"))
+MAX_PAPERS_PER_USER = int(os.getenv("MAX_PAPERS_PER_USER", "500"))
+MAX_STORAGE_MB_PER_USER = int(os.getenv("MAX_STORAGE_MB_PER_USER", "5000"))
+CODE_RUNS_PER_HOUR = int(os.getenv("CODE_RUNS_PER_HOUR", "60"))
+CHAT_PER_MINUTE = int(os.getenv("CHAT_PER_MINUTE", "30"))

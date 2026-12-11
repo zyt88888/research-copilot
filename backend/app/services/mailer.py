@@ -66,11 +66,49 @@ def _build(account: str, code: str, purpose: str) -> EmailMessage:
     return msg
 
 
+_NOTICE = {
+    "already_registered": (
+        "该邮箱已注册",
+        "你正在注册科研小助手，但这个邮箱已经注册过了，无需重复注册。\n\n"
+        "直接登录即可；忘记密码可以在登录页点「忘记密码？」重置。\n\n"
+        "如果这不是你本人的操作，可以忽略本邮件——你的账号没有任何变化。\n",
+    ),
+}
+
+
+def _build_notice(account: str, kind: str) -> EmailMessage:
+    title, body = _NOTICE[kind]
+    msg = EmailMessage()
+    msg["Subject"] = f"【{SMTP_FROM_NAME}】{title}"
+    msg["From"] = formataddr((SMTP_FROM_NAME, SMTP_FROM_ADDR or SMTP_USER))
+    msg["To"] = account
+    msg.set_content(f"您好，\n\n{body}\n—— 科研小助手（本邮件由系统自动发出）\n")
+    return msg
+
+
+def send_notice(account: str, kind: str = "already_registered") -> None:
+    """发送非验证码类通知（目前只有「该邮箱已注册」）。
+
+    为什么不直接回「已注册」给前端：那等于给了一个免费账号枚举接口
+    （改造前 `/api/auth/check-account` 就是这个洞）。把真相放进邮箱，
+    只有邮箱主人才看得到，攻击者拿不到任何信息。
+    """
+    if not is_configured():
+        raise MailerError("邮件服务未配置，请联系管理员", "smtp not configured")
+    if kind not in _NOTICE:
+        raise MailerError("未知通知类型", f"unknown notice {kind}")
+    _deliver(_build_notice(account, kind))
+
+
 def send_code(account: str, code: str, purpose: str = "register") -> None:
     """同步发送；失败统一转成 MailerError（原始 SMTP 报文只写日志）。"""
     if not is_configured():
         raise MailerError("邮件服务未配置，请联系管理员", "smtp not configured")
-    msg = _build(account, code, purpose)
+    _deliver(_build(account, code, purpose))
+
+
+def _deliver(msg: EmailMessage) -> None:
+    """真正建连发送。验证码与通知共用，避免两份 SMTP 分支各写一遍。"""
     try:
         if SMTP_PORT == 465:
             with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=SMTP_TIMEOUT,
