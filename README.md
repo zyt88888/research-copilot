@@ -218,7 +218,7 @@ RC_BASE=http://127.0.0.1:8011 python scripts/demo_e2e.py   # 换端口
 | `QQ_APP_ID` / `QQ_APP_KEY` | QQ 互联网站应用凭据（同上） | 空 |
 | `OAUTH_REDIRECT_BASE` | 扫码回调地址前缀，必须与平台登记域名逐字一致；空则用 `FRONTEND_ORIGIN` | 空 |
 | `OAUTH_STATE_TTL` | 扫码票据有效期（秒） | `600` |
-| `OAUTH_DEMO_ENABLED` | 演示扫码通道开关。**生产默认关**，打开等于放开「扫码即可建号」入口 | `0` |
+| `OAUTH_DEMO_ENABLED` | 演示扫码通道开关。**生产默认关**，打开等于放开「扫码即可建号」入口；`scripts/start.bat` 为本地演示会置 `1` | `0` |
 
 > 短信 SDK（阿里云 `alibabacloud_dysmsapi20170525` / 腾讯云 `tencentcloud-sdk-python`）
 > **默认不装**：未开通时 `sms.py` 根本不会 import 它们，装了只是白占镜像体积。
@@ -1386,6 +1386,10 @@ OAUTH_STATE_TTL=600
 3. **身份按设备签发**：手机端第一次打开确认页时种一个长期 httpOnly cookie，
    `subject = sha256(该 cookie)`。同一台手机重复扫码是同一个账号——这是
    `openid` 的语义，而不是每次随机造一个新用户。
+
+> **本地怎么看到它**：`scripts/start.bat` 起后端时会带 `set OAUTH_DEMO_ENABLED=1`，
+> 所以按脚本启动（第 2 章）就能看到「演示通道」可用；这是为了本地演示，不是默认值。
+> 生产部署请把这一行去掉，或在环境变量里显式覆盖为 `0`——默认值仍然是关。
 
 ### 6.15.4 实测
 
