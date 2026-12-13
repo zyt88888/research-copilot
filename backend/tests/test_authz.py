@@ -49,6 +49,7 @@ PUBLIC = {
     "POST /api/auth/oauth/demo/ticket",
     "GET /api/auth/oauth/demo/peek/{tid}",
     "POST /api/auth/oauth/demo/confirm",
+    "POST /api/auth/oauth/demo/deny",
     "GET /api/auth/oauth/demo/poll",
 }
 

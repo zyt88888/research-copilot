@@ -149,6 +149,31 @@ def confirm(tid: str, subject: str, nickname: str = "") -> dict:
     return {"ok": True, "tid": tid}
 
 
+def deny(tid: str) -> dict:
+    """手机端拒绝登录。只有 pending 且未过期的票据能被拒。
+
+    拒绝和确认是对称的两个出口：让「不是我」从一句提示语变成一个明确动作。
+    已 confirmed 的不能拒（那台电脑可能已经在登录了，拒不拒都改变不了结果，
+    拒绝只会给出误导）；票不存在或已过期统一 404。
+    denied 票据不再有任何用途，留着只会等 TTL 过期，sweep 会一并清走。
+    """
+    _require_enabled()
+    from .oauth import OAuthError
+    n = db.execute_rowcount(
+        "UPDATE oauth_tickets SET status='denied' WHERE id=? AND provider='demo' "
+        "AND status='pending' AND expires_at > ?",
+        (tid, _now()))
+    if not n:
+        rows = db.query("SELECT status FROM oauth_tickets WHERE id=? AND provider='demo'",
+                        (tid,))
+        if not rows:
+            raise OAuthError("二维码已失效，请让电脑上重新生成", 404, "TICKET_UNKNOWN")
+        if rows[0]["status"] == "confirmed":
+            raise OAuthError("这个二维码已经确认过了，无需拒绝", 410, "TICKET_USED")
+        raise OAuthError("二维码已过期，请让电脑上重新生成", 410, "TICKET_EXPIRED")
+    return {"ok": True, "tid": tid}
+
+
 def poll(tid: str) -> dict:
     """PC 端轮询。只读，绝不推进状态——推进只能靠手机端。"""
     _require_enabled()

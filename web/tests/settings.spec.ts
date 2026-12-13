@@ -16,6 +16,10 @@ test("学术资料可在设置页修改并落库", async ({ page }) => {
   await inst.fill(school);
   await page.getByLabel(/^院系/).fill("计算机科学与技术");
   await page.getByLabel(/^研究方向/).fill("信息检索");
+  // 昵称必填（空串服务端 400）：e2e 账号建号时没填称呼，这里一并补上。
+  // 每轮唯一，避免并行 project 互相覆盖造成误判。
+  const nick = "测试用户" + Date.now().toString(36);
+  await page.getByLabel(/^昵称/).fill(nick);
 
   // 断言**请求体**，不断言回执里的值：四个 project 并行跑同一份 e2e 账号，
   // 谁都可能在这个请求之后立刻再写一次，读回来的就是别人的值（实测撞到过
@@ -27,6 +31,7 @@ test("学术资料可在设置页修改并落库", async ({ page }) => {
   );
   await page.getByRole("button", { name: "保存资料" }).click();
   const body = JSON.parse((await sent).postData() || "{}");
+  expect(body.display_name).toBe(nick);
   expect(body.institution).toBe(school);
   expect(body.department).toBe("计算机科学与技术");
   expect(body.research_field).toBe("信息检索");

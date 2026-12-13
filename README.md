@@ -242,8 +242,9 @@ Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/
 | POST | `/api/auth/oauth/demo/ticket` | 演示通道出码，返回 `{tid, scan_path, expires_in}` |
 | GET | `/api/auth/oauth/demo/peek/{tid}` | 手机端确认页读取票据（不含身份，匿名可访问） |
 | POST | `/api/auth/oauth/demo/confirm` | 手机端确认；身份按设备 cookie 签发，同一台手机复用同一账号 |
+| POST | `/api/auth/oauth/demo/deny` | 手机端拒绝（「不是我」的明确动作）；只有 pending 可拒，确认后再拒 410，拒绝后 PC 轮询收到 `denied` |
 | GET | `/api/auth/oauth/demo/poll?tid=` | 电脑端轮询；确认后一次性取走票据并种会话，返回 `redirect`（资料未补完则为 `/onboard?next=`） |
-| PATCH | `/api/auth/profile` | 改昵称 / 身份 / 学校 / 院系 / 研究方向；三项文本补齐后 `onboarded` 自动置真，解锁问答与上传 |
+| PATCH | `/api/auth/profile` | 改昵称 / 身份 / 学校 / 院系 / 研究方向；昵称不能为空串（400）；三项文本补齐后 `onboarded` 自动置真，解锁问答与上传 |
 | GET | `/api/auth/identities` | 已绑定的第三方身份（provider / label / nickname / 绑定与最近登录时间）与 `has_password` |
 | DELETE | `/api/auth/identities/{provider}` | 解绑；没有密码且只剩这一条时返回 **409**（解绑即锁死账号），未知或未绑定 404 |
 | PATCH | `/api/auth/password` | 有密码时校验 `old_password` 后修改；无密码（扫码建号/哨兵哈希）时按「设置」处理，返回 `was_set` |
@@ -1330,8 +1331,14 @@ cd backend && python scripts/gen_taxonomy_ts.py --check   # 前后端分类名�
 
 ```
 pending ──手机确认──> confirmed ──电脑取走──> claimed
+   │├──手机拒绝──> denied（终态，之后不可确认）
    └──────── 超过 TTL（微信/QQ 600s，演示 180s）────────> 过期
 ```
+
+确认页不再只靠「不是你？请关掉页面」一句提示——确认按钮下面有一个弱化的
+「不是我的操作，拒绝登录」入口。拒绝与确认是对称出口：只有 pending 可拒
+（确认后再拒返回 410 并说明「已确认过」），拒绝后 PC 端轮询立即收到
+`denied` 并提示「手机端已拒绝这次登录」，而不是傻等到二维码过期。
 
 `pending→confirmed` 与 `confirmed→claimed` 都走**条件 UPDATE + 真实影响行数**
 （`db.execute_rowcount`），所以手机连点两下确认只算一次，电脑两个标签页同时

@@ -50,7 +50,7 @@ type DemoTicket = {
   expires_in: number;
 };
 type DemoPoll = {
-  status: "pending" | "confirmed" | "expired" | "claimed_elsewhere";
+  status: "pending" | "confirmed" | "expired" | "claimed_elsewhere" | "denied";
   redirect?: string;
   created?: boolean;
 };
@@ -225,9 +225,9 @@ function DemoScan({ next, status }: { next: string; status: OAuthStatus }) {
   const [ticket, setTicket] = useState<DemoTicket | null>(null);
   const [qr, setQr] = useState("");
   const [err, setErr] = useState("");
-  const [state, setState] = useState<"loading" | "waiting" | "expired" | "claimed">(
-    "loading",
-  );
+  const [state, setState] = useState<
+    "loading" | "waiting" | "expired" | "claimed" | "rejected"
+  >("loading");
   const [left, setLeft] = useState(0);
   // 轮询与倒计时都会在重开时被替换，用 ref 保证只有最新一轮在跑
   const alive = useRef(true);
@@ -297,6 +297,10 @@ function DemoScan({ next, status }: { next: string; status: OAuthStatus }) {
         if (r.status === "expired") {
           setState("expired");
           stop = true;
+        } else if (r.status === "denied") {
+          // 手机端明确点了「拒绝」——和过期一样终止轮询，但文案要说清是谁拒的
+          setState("rejected");
+          stop = true;
         } else if (r.status === "claimed_elsewhere") {
           setState("claimed");
           stop = true;
@@ -337,6 +341,18 @@ function DemoScan({ next, status }: { next: string; status: OAuthStatus }) {
           <div className="scan-stub-title">二维码已过期</div>
           <p className="scan-hint">
             二维码有效期 {status.scan_ttl ?? 180} 秒，超时后需要重新生成。
+          </p>
+          <button className="auth-submit ghost" type="button" onClick={issue}>
+            重新生成二维码
+          </button>
+        </div>
+      )}
+
+      {state === "rejected" && (
+        <div className="scan-stub">
+          <div className="scan-stub-title">手机端已拒绝这次登录</div>
+          <p className="scan-hint">
+            如果不是你在手机上操作的，那正说明防护生效了。确认是你本人后点下面重新生成。
           </p>
           <button className="auth-submit ghost" type="button" onClick={issue}>
             重新生成二维码

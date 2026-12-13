@@ -25,7 +25,7 @@ from .api.thumbnails import router as thumbnails_router
 from .api.tracking import router as tracking_router
 from .db import init_db
 from .deps import origin_allowed
-from .settings import CORS_ORIGINS
+from .settings import CORS_ORIGINS, OAUTH_DEMO_ENABLED
 from .services import embeddings, jobs, llm, nmt, purge, tracking, verify
 
 app = FastAPI(title="科研小助手 Agent", version="0.1.0")
@@ -66,6 +66,12 @@ async def csrf_guard(request, call_next):
 @app.on_event("startup")
 def _start():
     init_db()
+    # 演示扫码通道打开 = 放开「扫码即可建号」入口。start.bat 本地默认开它，
+    # 但生产部署如果忘了删那一行，用户不会知道，日志里得有人喊一嗓子。
+    if OAUTH_DEMO_ENABLED:
+        log.warning(
+            "OAUTH_DEMO_ENABLED=1：演示扫码通道已开启（本站自签身份、扫码即可建号），"
+            "仅限本地演示；生产部署请删除或覆盖该开关")
     # 上次进程遗留的运行中任务：心跳超时则重排一次，超过次数标记 WORKER_LOST
     jobs.recover_lost()
     # 每个 uvicorn worker 起消费线程；重启后遗留任务无需等新上传即可续跑

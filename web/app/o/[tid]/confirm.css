@@ -121,3 +121,20 @@ body:has(.confirm-shell) main {
 }
 .confirm-btn:hover:not(:disabled) { filter: brightness(1.06); }
 .confirm-btn:disabled { opacity: .6; cursor: default; }
+
+/* 拒绝入口要显眼但不能比确认抢：弱化的红字按钮，而不是第二块实心色块 */
+.confirm-refuse {
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px 18px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--err);
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+  transition: background .15s var(--ease);
+}
+.confirm-refuse:hover:not(:disabled) { background: rgba(239, 68, 68, 0.08); }
+.confirm-refuse:disabled { opacity: .6; cursor: default; }

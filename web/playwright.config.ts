@@ -125,6 +125,8 @@ export default defineConfig({
         // 注意 reuseExistingServer=true 时若你已手动起过后端（指向演示库），
         // 这里不会生效——auth.setup.ts 的报错信息会提示这一点。
         DATA_DIR: E2E_DATA_DIR,
+        // 拒绝登录等用例要走演示扫码通道（本站自签，无需第三方凭据）
+        OAUTH_DEMO_ENABLED: "1",
       },
     },
   ],

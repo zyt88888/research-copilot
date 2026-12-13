@@ -478,3 +478,55 @@ def test_unbind_unknown_or_unbound_provider_is_404():
     _scan(c, "吴九")
     assert c.delete("/api/auth/identities/weibo").status_code == 404
     assert c.delete("/api/auth/identities/wechat").status_code == 404
+
+
+# ---------------------------------------------------------------- 拒绝登录
+def test_deny_from_pending_and_poll_reports_denied():
+    """「不是我」要有明确动作：拒绝后 PC 端轮询拿到 denied 并停止等待。"""
+    c = _client()
+    t = c.post("/api/auth/oauth/demo/ticket", json={}).json()
+    assert c.post("/api/auth/oauth/demo/deny",
+                  json={"tid": t["tid"]}).json()["ok"] is True
+    poll = c.get(f"/api/auth/oauth/demo/poll?tid={t['tid']}&claim={t['claim']}").json()
+    assert poll["status"] == "denied"
+
+
+def test_denied_ticket_cannot_become_confirmed_or_claimed():
+    """拒绝是终态：之后确认要 410，也不会有任何会话被种下。"""
+    c = _client()
+    t = c.post("/api/auth/oauth/demo/ticket", json={}).json()
+    c.post("/api/auth/oauth/demo/deny", json={"tid": t["tid"]})
+
+    r = c.post("/api/auth/oauth/demo/confirm", json={"tid": t["tid"]})
+    assert r.status_code == 410
+    poll = c.get(f"/api/auth/oauth/demo/poll?tid={t['tid']}&claim={t['claim']}").json()
+    assert poll["status"] == "denied"
+
+
+def test_deny_after_confirm_is_410_not_404():
+    """确认和拒绝是对称出口：先确认后拒绝不是「票不存在」，要说清已经确认过。"""
+    c = _client()
+    t = c.post("/api/auth/oauth/demo/ticket", json={}).json()
+    c.get(f"/api/auth/oauth/demo/peek/{t['tid']}")  # 种设备 cookie
+    assert c.post("/api/auth/oauth/demo/confirm",
+                  json={"tid": t["tid"]}).status_code == 200
+    r = c.post("/api/auth/oauth/demo/deny", json={"tid": t["tid"]})
+    assert r.status_code == 410
+    assert "确认过" in r.json()["detail"]
+
+
+def test_deny_unknown_ticket_is_404():
+    c = _client()
+    assert c.post("/api/auth/oauth/demo/deny",
+                  json={"tid": "does-not-exist"}).status_code == 404
+
+
+def test_display_name_cannot_be_cleared_to_empty():
+    """空串昵称会让顶栏退回显示账号名（一串邮箱），像系统坏了，必须 400。"""
+    c = _client()
+    _scan(c, "郑十")
+    r = c.patch("/api/auth/profile", json={"display_name": "   "})
+    assert r.status_code == 400
+    assert "昵称不能为空" in r.json()["detail"]
+    # 拒绝之后原昵称原封不动
+    assert c.get("/api/auth/me").json()["user"]["display_name"] == "郑十"

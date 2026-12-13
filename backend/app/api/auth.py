@@ -166,6 +166,13 @@ def me(user: dict = Depends(get_current_user)):
 
 
 # ---------------------------------------------------------------- 扫码登录
+# 出票/拒绝共享一个限流桶。登录页挂载即自动出票，正常访客每打开一次页面
+# 就烧一张，所以值要放宽到能覆盖「一个出口 IP 后面一屋子人」的真实场景；
+# 票据 180s TTL 兜底，同一 IP 同时存活的票有界。测试一次全量回归约烧
+# 45 张（多数来自各用例打开 /login 的自动出票），也在这条约束之内。
+TICKET_RATE = 120
+
+
 class DemoTicketBody(BaseModel):
     next_path: str = "/"
 
@@ -173,6 +180,10 @@ class DemoTicketBody(BaseModel):
 class DemoConfirmBody(BaseModel):
     tid: str
     nickname: str = ""
+
+
+class DemoDenyBody(BaseModel):
+    tid: str
 
 
 def _safe_next(path: str) -> str:
@@ -355,8 +366,15 @@ def oauth_callback(provider: str, request: Request, code: str = "",
 @router.post("/oauth/demo/ticket")
 def demo_ticket(body: DemoTicketBody, request: Request,
                 response: Response):
-    """PC 出码。返回 tid 与扫码路径，前端据此渲染二维码并开始轮询。"""
-    ok, retry = ratelimit.hit(f"oauthticket:{client_ip(request)}", 40, 3600)
+    """PC 出码。返回 tid 与扫码路径，前端据此渲染二维码并开始轮询。
+
+    限流值取 120/小时/IP：登录页挂载即自动出票（扫码是默认页签），正常
+    访客每打开一次页面就烧一张。一间教室 / 一个办公室共享出口 IP 时，
+    40/小时会把第 41 个访客锁在登录页外——限流该防的是恶意刷票，不是
+    正常访问。票据 180 秒过期并被 sweep 清走，同一 IP 同时存活的票
+    最多约 6 张，DB 压力有界。
+    """
+    ok, retry = ratelimit.hit(f"oauthticket:{client_ip(request)}", TICKET_RATE, 3600)
     if not ok:
         raise HTTPException(status_code=429,
                             detail=f"生成二维码过于频繁，请 {retry} 秒后再试")
@@ -386,6 +404,25 @@ def demo_confirm(body: DemoConfirmBody, request: Request, response: Response):
     subject = oauth_demo.device_subject(request, response)
     try:
         oauth_demo.confirm(body.tid, subject, body.nickname)
+    except oauth.OAuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    return {"ok": True}
+
+
+@router.post("/oauth/demo/deny")
+def demo_deny(body: DemoDenyBody, request: Request):
+    """手机端拒绝登录——「不是我」从提示语变成一个明确动作。
+
+    无需鉴权：手机此刻还没登录，这正是扫码流程的起点。任何人都可以拒掉
+    一张 pending 票，但拒绝只会阻止登录，不会造成任何损失——出码人看到
+    「已拒绝」后重新生成一张即可。与出码同一限流桶，防刷。
+    """
+    ok, retry = ratelimit.hit(f"oauthticket:{client_ip(request)}", TICKET_RATE, 3600)
+    if not ok:
+        raise HTTPException(status_code=429,
+                            detail=f"操作过于频繁，请 {retry} 秒后再试")
+    try:
+        oauth_demo.deny(body.tid)
     except oauth.OAuthError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message) from exc
     return {"ok": True}
@@ -665,8 +702,13 @@ def update_profile(body: ProfileBody, user: dict = Depends(get_current_user)):
     """
     sets, params = [], []
     if body.display_name is not None:
+        v = body.display_name.strip()[:40]
+        if not v:
+            # 空串不能当合法昵称：public_user 会原样返回，前端顶栏就显示
+            # 成账号名（一串邮箱），看着像系统坏了而不是用户设置的。
+            raise HTTPException(status_code=400, detail="昵称不能为空")
         sets.append("display_name=?")
-        params.append(body.display_name.strip()[:40])
+        params.append(v)
     if body.role is not None:
         if body.role not in auth.ROLES:
             raise HTTPException(status_code=400,

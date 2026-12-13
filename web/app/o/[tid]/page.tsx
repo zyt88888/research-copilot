@@ -17,7 +17,7 @@ import { apiJson, errorMessage } from "../../../lib/http";
 import "./confirm.css";
 
 type Peek = { tid: string; expires_at: string; next_path: string };
-type Phase = "loading" | "ready" | "saving" | "done" | "dead";
+type Phase = "loading" | "ready" | "saving" | "done" | "refused" | "dead";
 
 export default function ConfirmPage({ params }: { params: { tid: string } }) {
   const [phase, setPhase] = useState<Phase>("loading");
@@ -69,6 +69,30 @@ export default function ConfirmPage({ params }: { params: { tid: string } }) {
     }
   }
 
+  async function refuse() {
+    if (phase !== "ready") return;
+    setPhase("saving");
+    setMsg("");
+    try {
+      await apiJson("/api/auth/oauth/demo/deny", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tid: params.tid }),
+      });
+      setPhase("refused");
+    } catch (e) {
+      const text = errorMessage(e);
+      // 「已确认过」不是失败：可能刚才点过确认没等到响应
+      if (text.includes("确认过了")) {
+        setMsg("这个二维码已经确认过了，请直接回到电脑上查看。");
+        setPhase("done");
+        return;
+      }
+      setMsg(text);
+      setPhase("ready");
+    }
+  }
+
   return (
     <div className="confirm-shell">
       <div className="confirm-card">
@@ -98,15 +122,24 @@ export default function ConfirmPage({ params }: { params: { tid: string } }) {
           </>
         )}
 
+        {phase === "refused" && (
+          <>
+            <div className="confirm-icon dead">🚫</div>
+            <h1>已拒绝这次登录</h1>
+            <p className="confirm-lede">
+              那台电脑不会进入你的账号。如果刚才其实是你在操作，请回到电脑上点「重新生成二维码」再扫一次。
+            </p>
+            <p className="confirm-hint">这个二维码已作废，不用再管它。</p>
+          </>
+        )}
+
         {(phase === "ready" || phase === "saving") && (
           <>
             <div className="confirm-icon">🖥</div>
             <h1>允许这台电脑登录？</h1>
             <p className="confirm-lede">
               你刚扫描的是一台电脑上的登录二维码。确认后，那台电脑会以你的身份进入。
-            </p>
-
-            <label className="confirm-field" htmlFor="cf-name">
+            </p>            <label className="confirm-field" htmlFor="cf-name">
               怎么称呼你 <span>可选，之后也能改</span>
             </label>
             <input
@@ -133,11 +166,17 @@ export default function ConfirmPage({ params }: { params: { tid: string } }) {
             >
               {phase === "saving" ? "正在确认…" : "确认登录这台电脑"}
             </button>
+            <button
+              className="confirm-refuse"
+              type="button"
+              onClick={refuse}
+              disabled={phase === "saving"}
+            >
+              不是我的操作，拒绝登录
+            </button>
             <div className="confirm-hint">
-              不是你本人的操作？直接关掉这个页面，不要点确认。
               {peek && (
                 <>
-                  <br />
                   这个二维码会在{" "}
                   {new Date(peek.expires_at).toLocaleTimeString("zh-CN", {
                     hour: "2-digit",
