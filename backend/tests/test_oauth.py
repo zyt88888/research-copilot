@@ -397,3 +397,84 @@ def test_unknown_provider_is_404_and_leaves_no_ticket():
     c = TestClient(app, follow_redirects=False)
     assert c.get("/api/auth/oauth/weibo/start").status_code == 404
     assert db.query("SELECT COUNT(*) c FROM oauth_tickets")[0]["c"] == 0
+
+
+# ---------------------------------------------------------------- 第三方账号管理
+def test_bound_identity_is_listed_with_label_and_login_time():
+    """设置页要能说清「绑的是哪个微信」，所以列表得带标签与最近使用时间。"""
+    c = _client()
+    _scan(c, "王五")
+
+    d = c.get("/api/auth/identities").json()
+    assert d["has_password"] is False
+    assert len(d["identities"]) == 1
+    it = d["identities"][0]
+    assert it["provider"] == "demo"
+    assert it["label"] == "演示通道"
+    assert it["nickname"] == "王五"
+    assert it["last_login_at"]
+
+
+def test_unbinding_the_only_identity_without_password_is_refused():
+    """扫码建号且没设密码时，解绑等于把账号锁死——必须 409。
+
+    409 而不是 400：请求本身没毛病，只是当前状态不允许；前端据它给
+    「先设置密码」的提示，而不是一句「参数错误」。
+    """
+    c = _client()
+    _scan(c, "赵六")
+
+    r = c.delete("/api/auth/identities/demo")
+    assert r.status_code == 409
+    assert "唯一的登录方式" in r.json()["detail"]
+    # 拒绝之后绑定还在，账号仍能用
+    assert len(c.get("/api/auth/identities").json()["identities"]) == 1
+
+
+def test_set_password_works_for_scan_account_and_then_can_unbind():
+    """扫码账号的「旧密码」是不存在的，设置密码不能要旧密码，之后才允许解绑。"""
+    c = _client()
+    _scan(c, "孙七")
+    account = c.get("/api/auth/me").json()["user"]["account"]
+    assert account.endswith("@demo.local")
+
+    # 只填新密码也应当成功（has_password=False → 按「设置」处理）
+    r = c.patch("/api/auth/password",
+                json={"new_password": "Abc12345"})
+    assert r.status_code == 200, r.text
+    assert r.json()["was_set"] is True
+    assert c.get("/api/auth/me").json()["user"]["has_password"] is True
+
+    # 能用「账号 + 新密码」登录：这是解绑之后唯一的进站方式
+    fresh = _client()
+    assert fresh.post("/api/auth/login",
+                      json={"account": account, "password": "Abc12345"}
+                      ).status_code == 200
+
+    # 有密码了，解绑放行
+    assert c.delete("/api/auth/identities/demo").status_code == 200
+    assert c.get("/api/auth/identities").json()["identities"] == []
+    # 解绑不删账号，会话照旧可用
+    assert c.get("/api/auth/me").status_code == 200
+
+
+def test_change_password_still_requires_the_old_one_when_there_is_one():
+    """已经设过密码的账号不能靠「省略旧密码」绕过校验。"""
+    c = _client()
+    _scan(c, "周八")
+    assert c.patch("/api/auth/password",
+                   json={"new_password": "Abc12345"}).status_code == 200
+
+    r = c.patch("/api/auth/password", json={"new_password": "Zzz99999"})
+    assert r.status_code == 400
+    assert "原密码" in r.json()["detail"]
+    assert c.patch("/api/auth/password",
+                   json={"old_password": "Abc12345", "new_password": "Zzz99999"}
+                   ).status_code == 200
+
+
+def test_unbind_unknown_or_unbound_provider_is_404():
+    c = _client()
+    _scan(c, "吴九")
+    assert c.delete("/api/auth/identities/weibo").status_code == 404
+    assert c.delete("/api/auth/identities/wechat").status_code == 404

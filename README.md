@@ -244,6 +244,9 @@ Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/
 | POST | `/api/auth/oauth/demo/confirm` | 手机端确认；身份按设备 cookie 签发，同一台手机复用同一账号 |
 | GET | `/api/auth/oauth/demo/poll?tid=` | 电脑端轮询；确认后一次性取走票据并种会话，返回 `redirect`（资料未补完则为 `/onboard?next=`） |
 | PATCH | `/api/auth/profile` | 改昵称 / 身份 / 学校 / 院系 / 研究方向；三项文本补齐后 `onboarded` 自动置真，解锁问答与上传 |
+| GET | `/api/auth/identities` | 已绑定的第三方身份（provider / label / nickname / 绑定与最近登录时间）与 `has_password` |
+| DELETE | `/api/auth/identities/{provider}` | 解绑；没有密码且只剩这一条时返回 **409**（解绑即锁死账号），未知或未绑定 404 |
+| PATCH | `/api/auth/password` | 有密码时校验 `old_password` 后修改；无密码（扫码建号/哨兵哈希）时按「设置」处理，返回 `was_set` |
 | GET | `/api/papers?q=&category=&subcategory=&cursor=&limit=` | 文库列表：只回 10 个瘦字段（id/title/category/subcategory/year/num_pages/status/created_at/is_scanned/has_translation），支持关键词、学科/方向两级过滤与游标分页（limit 默认 30、上限 100） |
 | GET | `/api/papers/categories` | 分类字典树（12 个一级学科，每个带 0–8 个二级方向），前端筛选条按它渲染 |
 | GET | `/api/papers/stats` | 单条聚合 SQL 统计 papers / chunks / refs / translations / vectors / ready_papers / ocr_chunks |
@@ -1501,6 +1504,32 @@ pathname.startsWith(p + "/")`——直接 `startsWith("/o")` 会把 `/onboard` �
 所以断言一律读页面自己的 `location`（`page.evaluate(() => location.pathname)`），
 它反映的是真正在渲染的那份文档；导航途中执行上下文被销毁时 evaluate 会抛异常，
 正好当作「还没到位」继续轮询。
+
+### 6.15.8 扫码之后的三件麻烦事：改资料、设密码、解绑
+
+扫码登录把三个原本不存在的问题带了出来，任何一个不处理，用户都会卡在死路上：
+
+1. **学校填错了改不了**。`institution / department / research_field` 接口一直能写，
+   但账号设置页只有昵称和身份两块，填错只能重新注册。已把三项并进「基本资料」。
+2. **扫码建号的人没有任何密码**。`create_user(password=None)` 存的是 `!disabled`
+   哨兵——`verify_password` 遇到它会稳定判失败，所以这批人既不能用密码登录，
+   也走不了「找回密码」（那条路依赖邮件通道）。设置页现在会认出「没有可用密码」，
+   把卡片标题换成「设置登录密码」、不要求旧密码，设完就能用 `账号 + 密码` 登录。
+3. **没有地方解绑**。换微信号之后旧身份永远挂在账号上；扫码建号且没设密码的人，
+   那条绑定还是唯一入口。新增 `GET /api/auth/identities` + `DELETE …/{provider}`，
+   设置页列出「绑了谁 / 最近什么时候用过」，可解绑。
+
+第 3 点有个必须挡住的组合：**没有密码 + 只剩一条绑定 = 解绑即锁死**。服务端返回
+**409**（请求合法、当前状态不允许），前端把按钮置灰并提示「先设置密码」。这里
+不能用 400——400 会被理解成参数写错，而用户其实什么都没写错。
+
+改这块时踩到一个真洞，而且是被测试逼出来的：`resolve_session()` 一直把
+`password_hash` 从用户字典里 `pop` 掉（防止哈希漏到接口响应）。于是任何
+`has_password(user)` 的判断在会话里**永远返回 False**——如果「没有密码就跳过旧密码
+校验」直接建在这个判断上，任何已登录用户都能不填旧密码直接换掉密码。
+修法是把判断前移到 `resolve_session`（pop 之前算好 `has_password` 布尔值），
+要验旧密码的接口再回表取哈希。这条单独有测试钉着：
+`test_change_password_still_requires_the_old_one_when_there_is_one`。
 
 ---
 

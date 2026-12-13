@@ -93,6 +93,21 @@ def verify_password(pw: str, stored: str) -> bool:
         return False
 
 
+# 没有可用密码的账号（游客、扫码建号）存这个哨兵。
+#
+# 为什么不用空串：`verify_password` 把空串当「没有哈希」，与「哈希损坏」混在
+# 一起就分不清了——而「设置密码」这个动作恰恰需要区分「从没设过」与「设过但
+# 坏了」。一个显式的非法哈希让校验稳定失败，同时能被 `has_password` 认出来。
+NO_PASSWORD = "!disabled"
+
+
+def has_password(user: dict | None) -> bool:
+    """账号是否有真正可用的密码（游客与扫码建号都没有）。"""
+    if not user:
+        return False
+    return (user.get("password_hash") or "") not in ("", NO_PASSWORD)
+
+
 def needs_rehash(stored: str) -> bool:
     try:
         return _HASHER.check_needs_rehash(stored)
@@ -186,6 +201,11 @@ def resolve_session(token: str | None) -> dict | None:
         return None
     if int(user.get("is_guest") or 0) and is_past(user.get("expires_at")):
         return None
+    # `password_hash` 一律不往下传，但「有没有密码」这个判断要留给调用方：
+    # 扫码建号的人要能设置密码（没有旧密码可填），而已经设过密码的人改密码
+    # 必须验旧密码。pop 掉之后再判只会永远得到「没有密码」——那是个能把
+    # 任何人绕过旧密码校验的洞。
+    user["has_password"] = has_password(user)
     user.pop("password_hash", None)
     user["is_guest"] = bool(int(user.get("is_guest") or 0))
     user["is_active"] = bool(int(user.get("is_active") or 0))
@@ -246,6 +266,11 @@ def public_user(user: dict | None) -> dict | None:
         "institution": user.get("institution") or "",
         "department": user.get("department") or "",
         "research_field": user.get("research_field") or "",
+        # 前端据它决定密码卡片显示「设置」还是「修改」：扫码建出来的账号
+        # 存的是 !disabled 哨兵，用户自己都不知道密码是什么，不能要旧密码。
+        # resolve_session 已经把这个判断算好了；直接传裸 row 的调用方现算。
+        "has_password": bool(user["has_password"]) if "has_password" in user
+        else has_password(user),
         "avatar": user.get("avatar") or "",
         "created_at": user.get("created_at"),
         "last_login_at": user.get("last_login_at"),
@@ -279,7 +304,7 @@ def create_user(account: str, password: str | None, role: str = "other",
         (uid, norm, kind, phone or None, db.as_bool(False),
          (display_name or "").strip()[:40] or
          (norm.split("@")[0] if kind == "email" else norm)[:40],
-         role, hash_password(password) if password else "!disabled",
+         role, hash_password(password) if password else NO_PASSWORD,
          db.as_bool(is_guest), db.as_bool(is_active), db.as_bool(onboarded),
          (avatar or "")[:500], (institution or "")[:80],
          (department or "")[:80], (research_field or "")[:120], now(), expires))

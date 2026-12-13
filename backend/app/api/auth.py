@@ -55,7 +55,8 @@ class LoginBody(BaseModel):
 
 
 class PasswordBody(BaseModel):
-    old_password: str
+    # 扫码建号/游客没有可用密码，此时不需要旧密码（那是「设置」而不是「修改」）。
+    old_password: str = ""
     new_password: str
 
 
@@ -569,7 +570,14 @@ def change_password(body: PasswordBody, request: Request, response: Response,
                     user: dict = Depends(get_current_user)):
     if int(user.get("is_guest") or 0):
         raise HTTPException(status_code=403, detail="游客账号没有密码，请先注册")
-    if not auth.verify_password(body.old_password, user["password_hash"]):
+    # 扫码建出来的账号存的是不可用哨兵，用户根本不知道「旧密码」是什么，
+    # 这时要求旧密码等于把这批人永久锁在门外（找回密码又依赖邮件通道）。
+    # 所以没有可用密码时按「设置」处理，只校验新密码强度。
+    # 哈希本身不进会话（resolve_session 会 pop 掉），要验旧密码必须回表取。
+    rows = db.query("SELECT password_hash FROM users WHERE id=?", (user["id"],))
+    stored = (rows[0]["password_hash"] if rows else "") or ""
+    had = stored not in ("", auth.NO_PASSWORD)
+    if had and not auth.verify_password(body.old_password, stored):
         raise HTTPException(status_code=400, detail="原密码不正确")
     ok, reason = auth.validate_password(body.new_password)
     if not ok:
@@ -578,6 +586,61 @@ def change_password(body: PasswordBody, request: Request, response: Response,
                (auth.hash_password(body.new_password), user["id"]))
     # 改完密码踢掉其它会话，只留当前这一个
     auth.drop_user_sessions(user["id"], keep_token=request.cookies.get(SESSION_COOKIE))
+    # had=False 时前端说的是「已设置登录密码」，文案不一样
+    return {"ok": True, "was_set": not had}
+
+
+# ---------------------------------------------------------------- 第三方账号
+@router.get("/identities")
+def list_identities(user: dict = Depends(get_current_user)):
+    """已绑定的微信 / QQ / 演示身份。
+
+    用户换微信号之后，旧身份会永远挂在账号上；扫码建号且没设密码的人更是
+    只有这一条进站路径。所以设置页要能看到「绑了谁」，并且能在设过密码之后
+    解绑——解绑本身不删账号，只断开这层映射。
+    """
+    rows = db.query(
+        "SELECT provider, nickname, avatar, created_at, last_login_at "
+        "FROM oauth_identities WHERE user_id=? ORDER BY created_at",
+        (user["id"],))
+    return {
+        "identities": [
+            {
+                "provider": r["provider"],
+                "label": oauth.PROVIDER_LABELS.get(r["provider"], r["provider"]),
+                "nickname": r["nickname"] or "",
+                "avatar": r["avatar"] or "",
+                "created_at": r["created_at"],
+                "last_login_at": r["last_login_at"],
+            }
+            for r in rows
+        ],
+        # 解绑按钮是否可用由前端据此与上面的条数算：没有密码又只剩一条绑定时
+        # 解绑等于把账号锁死，服务端也会拒（409）。
+        "has_password": bool(user.get("has_password")),
+    }
+
+
+@router.delete("/identities/{provider}")
+def unbind_identity(provider: str, user: dict = Depends(get_current_user)):
+    if provider not in oauth.PROVIDERS:
+        raise HTTPException(status_code=404, detail="未知的登录通道")
+    row = db.query(
+        "SELECT id FROM oauth_identities WHERE user_id=? AND provider=?",
+        (user["id"], provider))
+    if not row:
+        raise HTTPException(status_code=404, detail="该通道尚未绑定")
+    if not bool(user.get("has_password")):
+        left = db.query(
+            "SELECT COUNT(*) c FROM oauth_identities WHERE user_id=?",
+            (user["id"],))[0]["c"]
+        if int(left) <= 1:
+            # 409 而不是 400：请求本身合法，只是当前状态不允许——
+            # 解绑后这个账号再没有任何登录方式。
+            raise HTTPException(
+                status_code=409,
+                detail="这是该账号唯一的登录方式，请先设置登录密码再解绑")
+    db.execute("DELETE FROM oauth_identities WHERE id=?", (row[0]["id"],))
     return {"ok": True}
 
 
