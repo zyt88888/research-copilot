@@ -173,6 +173,10 @@ def test_paper_count_quota(monkeypatch):
     user = new_user("quota@test.local")
     c = login_as(user)
     monkeypatch.setattr(papers_api, "MAX_PAPERS_PER_USER", 2)
+    # 上传端点会调 _ensure_worker() 拉起进程级单例 worker 线程（不走 lifespan、
+    # 起来就不退出）。不屏蔽的话，后续用例（如 test_stage1_jobs）插入的 queued
+    # 任务会在断言前被这个线程抢成 running——全量连跑偶红的根因。
+    monkeypatch.setattr(papers_api, "_ensure_worker", lambda: None)
     _seed_paper(user["id"], "seed1")
     _seed_paper(user["id"], "seed2")
     r = c.post("/api/papers/upload", files=_pdf())
@@ -186,6 +190,7 @@ def test_paper_count_quota_allows_overwrite(monkeypatch):
     user = new_user("overwrite@test.local")
     c = login_as(user)
     monkeypatch.setattr(papers_api, "MAX_PAPERS_PER_USER", 1)
+    monkeypatch.setattr(papers_api, "_ensure_worker", lambda: None)  # 同上，别拉起常驻 worker
     _seed_paper(user["id"], "only")
     r = c.post("/api/papers/upload", files=_pdf(),
                data={"overwrite_id": "only"})
@@ -197,6 +202,7 @@ def test_storage_quota(monkeypatch, tmp_path):
     user = new_user("storage@test.local")
     c = login_as(user)
     monkeypatch.setattr(papers_api, "MAX_STORAGE_MB_PER_USER", 1)
+    monkeypatch.setattr(papers_api, "_ensure_worker", lambda: None)  # 同上，别拉起常驻 worker
     big = tmp_path / "big.bin"
     big.write_bytes(b"x" * (2 * 1024 * 1024))     # 2MB，超过 1MB 配额
     _seed_paper(user["id"], "big", str(big))

@@ -105,6 +105,23 @@ def peek(tid: str) -> dict:
             "next_path": t["next_path"]}
 
 
+def device_identity(subject: str) -> dict:
+    """这台设备确认后将以什么身份进入——手机确认页放行前先亮出来。
+
+    查询只认**调用方自己的设备 cookie** 派生的 subject：一个只拿到二维码
+    （拍照、投屏）的人来调 peek，看到的是他**自己**设备绑定的账号，
+    出码人的任何信息都不会出现在他的响应里。首台设备没有绑定，返回
+    known=False，确认页据此提示「将创建新账号」。
+    """
+    rows = db.query(
+        "SELECT u.display_name FROM oauth_identities i "
+        "JOIN users u ON u.id = i.user_id "
+        "WHERE i.provider='demo' AND i.subject=?", (subject,))
+    if not rows:
+        return {"known": False, "display_name": ""}
+    return {"known": True, "display_name": rows[0]["display_name"] or ""}
+
+
 def device_subject(request, response) -> str:
     """手机端的设备身份。第一次访问时种 cookie，之后一直复用。
 

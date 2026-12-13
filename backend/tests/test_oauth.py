@@ -521,6 +521,49 @@ def test_deny_unknown_ticket_is_404():
                   json={"tid": "does-not-exist"}).status_code == 404
 
 
+# ---------------------------------------------------------------- 先亮身份
+def test_peek_first_visit_plants_device_cookie_and_reports_new_account():
+    """首次打开确认页：种设备 cookie，亮「将创建新账号」。
+
+    peek 时就种 cookie 是刻意的：这样「亮出来的身份」和稍后 confirm
+    签发的 subject 一定来自同一颗种子，不会出现「看到的和登进去的
+    不是同一个账号」。
+    """
+    c = _client()
+    t = c.post("/api/auth/oauth/demo/ticket", json={}).json()
+    out = c.get(f"/api/auth/oauth/demo/peek/{t['tid']}").json()
+    assert out["identity"] == {"known": False, "display_name": ""}
+    assert c.cookies.get(oauth_demo.DEVICE_COOKIE), "peek 没种设备 cookie"
+
+    # 同一个浏览器接着确认 → 再开一张票 peek，亮的就是刚建的身份
+    assert c.post("/api/auth/oauth/demo/confirm",
+                  json={"tid": t["tid"], "nickname": "王五"}).status_code == 200
+    c.get(f"/api/auth/oauth/demo/poll?tid={t['tid']}&claim={t['claim']}")
+    t2 = c.post("/api/auth/oauth/demo/ticket", json={}).json()
+    ident = c.get(f"/api/auth/oauth/demo/peek/{t2['tid']}").json()["identity"]
+    assert ident["known"] is True
+    assert ident["display_name"] == "王五"
+
+
+def test_peek_identity_follows_device_cookie_not_ticket():
+    """同一张票，谁 peek 就亮谁的身份——只拍到二维码的人看不到出码人的账号。
+
+    身份查询只认调用方自己的设备 cookie 派生的 subject。若按票据查，
+    拿到二维码照片的攻击者就能探测「这台电脑的主人是谁」，亮身份
+    反而变成泄密口。
+    """
+    owner = _client()      # 出码人：之前扫码建过号
+    _scan(owner, "李老师")
+    stranger = _client()   # 只拿到二维码的人：自己的设备没绑定过
+    t = owner.post("/api/auth/oauth/demo/ticket", json={}).json()
+    got_owner = owner.get(
+        f"/api/auth/oauth/demo/peek/{t['tid']}").json()["identity"]
+    got_stranger = stranger.get(
+        f"/api/auth/oauth/demo/peek/{t['tid']}").json()["identity"]
+    assert got_owner == {"known": True, "display_name": "李老师"}
+    assert got_stranger == {"known": False, "display_name": ""}
+
+
 def test_display_name_cannot_be_cleared_to_empty():
     """空串昵称会让顶栏退回显示账号名（一串邮箱），像系统坏了，必须 400。"""
     c = _client()

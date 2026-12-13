@@ -53,3 +53,49 @@ test("拒绝是终态：拒绝后不能再确认", async ({ page, request }) => 
   });
   expect(r.status()).toBe(410);
 });
+
+test("放行前先亮身份：老设备显示昵称并预填，新设备只见「将创建新账号」", async ({
+  page,
+  browser,
+  request,
+}) => {
+  // 这台「手机」首次扫码：亮「还没有登录过」
+  const t1 = await (
+    await request.post("/api/auth/oauth/demo/ticket", { data: {} })
+  ).json();
+  await page.goto(t1.scan_path);
+  await expect(page.getByText("这台手机还没有登录过")).toBeVisible();
+  await page.getByLabel("怎么称呼你").fill("王五");
+  await page.getByRole("button", { name: /确认登录这台电脑/ }).click();
+  await expect(page.getByRole("heading", { name: "已确认登录" })).toBeVisible();
+
+  // PC 端取走结果：绑定（oauth_identities）正是在 PC claim 建号这一步落库的，
+  // 没有这一环，第二次 peek 查不到绑定、身份不会变「已知」。
+  // 注意成功时 status 仍是 "confirmed"（附带 created/user/redirect），
+  // "claimed" 只是内部票据状态，不出现在响应里。
+  const claimed = await request.get(
+    `/api/auth/oauth/demo/poll?tid=${encodeURIComponent(t1.tid)}` +
+      `&claim=${encodeURIComponent(t1.claim)}`,
+  );
+  const claimOut = await claimed.json();
+  expect(claimOut.status).toBe("confirmed");
+  expect(claimOut.created).toBe(true);
+
+  // 同一台设备（cookie 已在本 context 里）再扫一张：亮出「王五」，昵称预填
+  const t2 = await (
+    await request.post("/api/auth/oauth/demo/ticket", { data: {} })
+  ).json();
+  await page.goto(t2.scan_path);
+  await expect(page.getByText(/这台手机将以/)).toBeVisible();
+  await expect(page.getByText("王五")).toBeVisible();
+  await expect(page.getByLabel("怎么称呼你")).toHaveValue("王五");
+
+  // 另一台设备打开同一张票：只见「新账号」，看不到「王五」——
+  // 亮身份只认调用方自己的设备，拍下二维码的人探测不到出码人
+  const stranger = await browser.newContext();
+  const sp = await stranger.newPage();
+  await sp.goto(t2.scan_path);
+  await expect(sp.getByText("这台手机还没有登录过")).toBeVisible();
+  await expect(sp.getByText(/这台手机将以/)).toHaveCount(0);
+  await stranger.close();
+});

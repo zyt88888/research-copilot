@@ -10,13 +10,20 @@
  * 410，页面据此显示「已经确认过了」，而不是一个红叉。
  *
  * 身份不是这里给的：后端按设备 cookie 签发 subject，服务端算，前端不参与。
- * 这一页只提供「确认 / 取消」两个动作。
+ * 放行前页面会先亮出「这台手机将以谁的身份进入」（老设备显示昵称，
+ * 新设备提示将创建新账号），用户看清再点「确认 / 拒绝」。
  */
 import { useEffect, useState } from "react";
 import { apiJson, errorMessage } from "../../../lib/http";
 import "./confirm.css";
 
-type Peek = { tid: string; expires_at: string; next_path: string };
+type PeekIdentity = { known: boolean; display_name: string };
+type Peek = {
+  tid: string;
+  expires_at: string;
+  next_path: string;
+  identity?: PeekIdentity;
+};
 type Phase = "loading" | "ready" | "saving" | "done" | "refused" | "dead";
 
 export default function ConfirmPage({ params }: { params: { tid: string } }) {
@@ -27,10 +34,15 @@ export default function ConfirmPage({ params }: { params: { tid: string } }) {
 
   useEffect(() => {
     let alive = true;
-    apiJson<Peek>(`/api/auth/oauth/demo/peek/${encodeURIComponent(params.tid)}`)
+      apiJson<Peek>(`/api/auth/oauth/demo/peek/${encodeURIComponent(params.tid)}`)
       .then((d) => {
         if (!alive) return;
         setPeek(d);
+        // 老设备把上次的昵称预填进称呼框：confirm 侧「只补空、不覆盖」，
+        // 用户不改就原样续用，想改也能直接改。
+        if (d.identity?.known && d.identity.display_name) {
+          setName((cur) => cur || d.identity!.display_name);
+        }
         setPhase("ready");
       })
       .catch((e) => {
@@ -139,7 +151,20 @@ export default function ConfirmPage({ params }: { params: { tid: string } }) {
             <h1>允许这台电脑登录？</h1>
             <p className="confirm-lede">
               你刚扫描的是一台电脑上的登录二维码。确认后，那台电脑会以你的身份进入。
-            </p>            <label className="confirm-field" htmlFor="cf-name">
+            </p>
+            {peek?.identity && (
+              <div className="confirm-ident" data-known={peek.identity.known}>
+                {peek.identity.known ? (
+                  <>
+                    这台手机将以 <b>{peek.identity.display_name || "之前的账号"}</b>{" "}
+                    的身份登录
+                  </>
+                ) : (
+                  <>这台手机还没有登录过，确认后将创建一个新账号</>
+                )}
+              </div>
+            )}
+            <label className="confirm-field" htmlFor="cf-name">
               怎么称呼你 <span>可选，之后也能改</span>
             </label>
             <input

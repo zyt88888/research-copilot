@@ -92,6 +92,11 @@ def test_upload_receipt_then_status_has_no_404(jobdb, monkeypatch):
     from app.api import papers as papers_api
 
     monkeypatch.setattr(papers_api, "_ensure_worker", lambda: None)
+    # 常驻 job-worker 线程（_WORKER_STARTED 单例、while True 不退出）可能被
+    # 之前用例的主应用 TestClient 启动过，它会按「当前 db.DB_PATH」轮询 claim，
+    # 在 202 与断言之间把 queued 任务抢成 running（单跑绿、连跑偶红的根因）。
+    # 打桩让任何存活 worker 都领不到任务；jobs API 路由不依赖 claim，安全。
+    monkeypatch.setattr(jobs, "claim", lambda *a, **k: None)
 
     app = FastAPI()
     app.include_router(papers_api.router)

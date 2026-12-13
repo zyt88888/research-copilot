@@ -385,12 +385,21 @@ def demo_ticket(body: DemoTicketBody, request: Request,
 
 
 @router.get("/oauth/demo/peek/{tid}")
-def demo_peek(tid: str):
-    """手机端打开确认页时读票据。不含身份，只够渲染「登录到这台电脑？」。"""
+def demo_peek(tid: str, request: Request, response: Response):
+    """手机端打开确认页时读票据。
+
+    除票据信息外，按**调用方设备 cookie** 解析出「确认后将进入的身份」
+    一并返回——确认页先亮身份再放行，用户看清「这台手机会以谁的身份
+    登录」再点确认。首次访问时顺手把设备 cookie 种下，保证 peek 看到的
+    身份和稍后 confirm 签发的一致。
+    """
     try:
-        return oauth_demo.peek(tid)
+        out = oauth_demo.peek(tid)
     except oauth.OAuthError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    subject = oauth_demo.device_subject(request, response)
+    out["identity"] = oauth_demo.device_identity(subject)
+    return out
 
 
 @router.post("/oauth/demo/confirm")

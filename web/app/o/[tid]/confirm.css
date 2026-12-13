@@ -105,6 +105,19 @@ body:has(.confirm-shell) main {
   text-align: left;
 }
 
+/* 放行前先亮身份：这台手机会以谁进入，得在点确认之前看得见 */
+.confirm-ident {
+  margin: -6px 0 16px;
+  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  background: rgba(99, 102, 241, 0.08);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+.confirm-ident b { color: var(--ink); font-weight: 700; }
+.confirm-ident[data-known="false"] { background: rgba(16, 185, 129, 0.09); }
+
 .confirm-btn {
   width: 100%;
   margin-top: 16px;
