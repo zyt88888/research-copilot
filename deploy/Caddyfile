@@ -46,6 +46,15 @@
 		-Server
 	}
 
+	# 例外：扫码登录中转页必须允许**同源**内嵌——它是 iframe 里那次厂商回调的
+	# 落点，`frame-ancestors 'none'` 会把这一页拦成黑页。写在全局 header 之后，
+	# 同名头以靠后的为准；其它路径仍然是 DENY / 'none'。
+	@oauth_bridge path /login/done
+	header @oauth_bridge {
+		X-Frame-Options "SAMEORIGIN"
+		Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; frame-src 'self' https://open.weixin.qq.com https://graph.qq.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+	}
+
 	# SSE（问答逐字输出、任务进度）不能缓冲，否则前端要等到全部结束才看到字
 	@stream {
 		header Accept *text/event-stream*

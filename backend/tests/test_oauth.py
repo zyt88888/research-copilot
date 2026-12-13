@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from app import db
 from app.main import app
 from app.services import oauth, oauth_demo
+from app.settings import SESSION_COOKIE
 
 _TABLES = ("oauth_tickets", "oauth_identities", "sessions", "rate_events",
            "login_attempts", "verification_codes", "papers", "chunks",
@@ -37,6 +38,20 @@ def clean(monkeypatch):
 
 def _client() -> TestClient:
     return TestClient(app)
+
+
+def _unbridge(url: str) -> tuple[str, str]:
+    """拆开 `/login/done?next=…`：返回 (中转页地址, 被转发的目标)。
+
+    后端所有登录跳转都过这一层，断言时既要知道「交给中转页了」，也要知道
+    「本来要去哪」——只断言前者会漏掉目标被转错的可能。
+    """
+    outer, _, raw = url.partition("next=")
+    return outer.rstrip("?&"), urllib.parse.unquote(raw)
+
+
+def path_of(url: str) -> str:
+    return urllib.parse.urlsplit(url).path
 
 
 def _scan(client: TestClient, nickname: str = "") -> dict:
@@ -341,9 +356,41 @@ def test_start_on_unconfigured_provider_redirects_with_reason(monkeypatch):
     c = TestClient(app, follow_redirects=False)
     r = c.get("/api/auth/oauth/wechat/start?next=/library")
     assert r.status_code == 302
-    loc = urllib.parse.unquote(r.headers["location"])
-    assert loc.startswith("/login?oauth_error=")
-    assert "WECHAT_APP_ID" in loc
+    # 经由中转页：授权页在 iframe 里，直接 302 到 /login 只会跳那个框
+    outer, inner = _unbridge(r.headers["location"])
+    assert path_of(outer) == "/login/done"
+    assert inner.startswith("/login?oauth_error=")
+    assert "WECHAT_APP_ID" in inner
+
+
+def test_callback_navigates_through_bridge_so_top_window_follows(monkeypatch):
+    """真实通道回调不能直接 302 到 /onboard。
+
+    授权页是内嵌的，厂商回调也落在 iframe 里；若这里直接 302，跳的只是
+    那个 iframe，顶层窗口停在登录页不动，用户会看到资料表单被塞进方框。
+    """
+    monkeypatch.setattr(oauth, "consume_state",
+                        lambda state, provider: {"next_path": "/library"})
+    monkeypatch.setattr(oauth, "exchange",
+                        lambda provider, code: {"subject": "sub-bridge-1",
+                                                "nickname": "王小明",
+                                                "avatar": ""})
+    c = TestClient(app, follow_redirects=False)
+    r = c.get("/api/auth/oauth/wechat/callback?code=the-code&state=the-state")
+    assert r.status_code == 302
+    outer, inner = _unbridge(r.headers["location"])
+    assert path_of(outer) == "/login/done"
+    assert inner.startswith("/onboard?next=")
+    # 会话在回调这一步就种下了：中转页只是一次跳转，不再发请求
+    assert SESSION_COOKIE in "; ".join(r.headers.get_list("set-cookie"))
+
+
+def test_bridge_escapes_the_target_so_query_stays_intact():
+    """`/onboard?next=/library` 塞进 next 参数后必须原样还原。"""
+    from app.api.auth import _bridge
+    outer, inner = _unbridge(_bridge("/onboard?next=/library&x=1"))
+    assert path_of(outer) == "/login/done"
+    assert inner == "/onboard?next=/library&x=1"
 
 
 def test_unknown_provider_is_404_and_leaves_no_ticket():

@@ -12,6 +12,7 @@ import hashlib
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
@@ -186,14 +187,28 @@ def _safe_next(path: str) -> str:
     return p[:200]
 
 
+def _bridge(target: str) -> str:
+    """把「登录之后去哪」交给前端中转页 `/login/done`。
+
+    微信 / QQ 的二维码只能由厂商渲染，所以整个授权页是内嵌在 iframe 里的，
+    厂商回调也落在**同一个 iframe** 上。这里如果直接 302 到 `/onboard`，
+    跳的只是那个 iframe，顶层窗口不动——用户会看到资料页被塞进一个方框。
+
+    所以回调统一改跳中转页：它在 iframe 里就 postMessage 通知父窗口整页
+    跳转，不在 iframe 里（用户在新窗口打开）就自己 replace 过去。
+    """
+    return f"/login/done?next={quote(target, safe='')}"
+
+
 def _oauth_fail(message: str) -> RedirectResponse:
     """错误回登录页，交给登录页的提示条展示。
 
     不用 JSON：这两个地址是浏览器直接跳转进来的（微信/QQ 的回调），
     返回 JSON 会让用户停在白底黑字的 {"detail": ...} 上。
+    同样要过中转页——否则错误提示只会显示在 iframe 里。
     """
-    from urllib.parse import quote
-    return RedirectResponse(f"/login?oauth_error={quote(message)}", status_code=302)
+    return RedirectResponse(_bridge(f"/login?oauth_error={quote(message)}"),
+                            status_code=302)
 
 
 def _link_identity(provider: str, ident: dict, request: Request
@@ -329,7 +344,9 @@ def oauth_callback(provider: str, request: Request, code: str = "",
         return _oauth_fail(exc.message)
 
     target = _after_login_target(user, _safe_next(ticket.get("next_path") or "/"))
-    resp = RedirectResponse(target, status_code=302)
+    # 不直接 302 到 target：授权页在 iframe 里，只跳 iframe 顶层窗口不动，
+    # 必须经中转页由父窗口完成整页跳转（详见 _bridge 的注释）。
+    resp = RedirectResponse(_bridge(target), status_code=302)
     _set_session(resp, user["id"], request)
     return resp
 

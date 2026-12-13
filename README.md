@@ -1452,6 +1452,56 @@ pathname.startsWith(p + "/")`——直接 `startsWith("/o")` 会把 `/onboard` �
 表现为几条跟限流毫无关系的用例突然 429——「单跑绿、连跑红」。已在
 `tests/conftest.py` 加 autouse 夹具，每个用例前清 `rate_events` 与扫码票据。
 
+### 6.15.7 真实通道的最后一跳：iframe 里的回调怎么让整页跳转
+
+微信 / QQ 的二维码只能由厂商渲染，所以授权页是**内嵌在 iframe 里**的
+（`ScanPanel` 的 `OAuthFrame`）。厂商授权完成后，回调也落在**同一个 iframe**
+上——后端如果直接 `302` 到 `/onboard`，跳的只是那个框，顶层窗口一动不动：
+用户看到的是资料表单被塞进一个 300×400 的方框里。
+
+所以后端所有登录跳转（成功回调、失败提示）都先到前端中转页 `/login/done`：
+
+```
+厂商 callback → 302 /login/done?next=<urlencode(目标)>
+                     ├─ 在 iframe 里：postMessage({type:"rc-oauth-done", next})
+                     │                → 父窗口（ScanPanel）getMessage →
+                     │                  location.replace(next)   ← 整页跳转
+                     └─ 不在 iframe 里（新窗口打开）：自己 replace
+```
+
+两个实现上的硬约束：
+
+1. **不能用 `window.top.location`**。iframe 的 `sandbox` 没有授予
+   `allow-top-navigation`——给了等于让被嵌进来的厂商页面能劫持整页。而被拦时
+   浏览器**不报错、不给任何提示**，只会安静地什么都不发生，这种问题最难查。
+2. **只认同源消息**。父窗口按 `event.origin` 判断，并只接受
+   `type === "rc-oauth-done"`；`next` 再过一次 `safeNext()`，`//evil.com`
+   这类协议相对地址折回 `/`。站内其它功能的 `postMessage` 不会被当成跳转指令。
+
+`/login/done` 还会在 1.8 秒后给出兜底：父窗口没装监听（旧缓存页面）时显示
+一条「继续前往」的手点链接，而不是让人对着一个转圈的页面干等。另外
+`OAuthFrame` 底下有「二维码没显示出来？在新窗口打开」——万一厂商页面加了
+`X-Frame-Options` 拒绝被内嵌，用户还有一条顶层的路。
+
+这一段因为拿不到微信/QQ 凭据**无法用真码实测**，所以用浏览器用例把协议两头
+都钉住（`web/tests/oauth-bridge.spec.ts`）：往 `/login` 里注入一个指向
+`/login/done` 的 iframe，断言**顶层**地址真的换成了目标页；再断言顶层打开时
+自己跳、外部地址被折回站内、别家的 `postMessage` 不触发跳转。
+
+写这几条用例时踩了两个都**只在测试侧**的坑，值得记一笔——它们会让人误判成
+「功能坏了」：
+
+1. `page.waitForURL` 在 Firefox 下直接 reject `NS_BINDING_ABORTED`。原因是中转页
+   在 `useEffect` 里调 `location.replace()`，此时文档可能还没跑完 load，
+   Firefox 把「被新导航顶掉」当成导航失败。Chromium 同一用例通过。
+2. 改用 `page.url()` 轮询也不行：Chromium 里地址栏其实已经换了，但 Playwright
+   记录的当前地址会停在旧值——失败快照里 DOM 已经渲染出首页上传区，
+   `page.url()` 还写着 `/login/done?next=…`。
+
+所以断言一律读页面自己的 `location`（`page.evaluate(() => location.pathname)`），
+它反映的是真正在渲染的那份文档；导航途中执行上下文被销毁时 evaluate 会抛异常，
+正好当作「还没到位」继续轮询。
+
 ---
 
 ## 7. 演示

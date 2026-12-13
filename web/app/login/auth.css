@@ -750,6 +750,17 @@ body:has(.auth-shell) main {
   line-height: 1.75;
 }
 
+/* iframe 兜底入口：厂商页面拒绝被内嵌时（X-Frame-Options），
+   用户至少还有一条顶层的路，而不是盯着一个白框。 */
+.scan-newwin {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--ink-3);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.scan-newwin:hover { color: var(--brand, #4f46e5); }
+
 @media (max-width: 400px) {
   .scan-qr-box { width: 208px; height: 208px; }
   .scan-qr-placeholder { width: 192px; height: 192px; }

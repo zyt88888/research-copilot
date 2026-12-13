@@ -24,7 +24,7 @@ module.exports = {
     // 所有按钮都点不到。生产构建不打 eval，所以只在非生产放开。
     // 这一条是被 playwright 回归逼出来的——dev 下 69 条用例全红。
     const isDev = process.env.NODE_ENV !== "production";
-    const csp = [
+    const base = [
       "default-src 'self'",
       // Next 的图片优化与论文封面走 data:/blob:；字体用 data: 内联
       "img-src 'self' data: blob:",
@@ -39,12 +39,17 @@ module.exports = {
       // 不写这一条，iframe 会被 default-src 'self' 拦成一块空白——
       // 而且报错只在控制台里，界面上看就是「二维码没出来」。
       "frame-src 'self' https://open.weixin.qq.com https://graph.qq.com",
-      // 本页不允许被任何站点 iframe（含同源），扫码确认页是靠扫码打开的，
-      // 不需要嵌套；允许嵌套反而给了点击劫持的着力点。
-      "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",
-    ].join("; ");
+    ];
+    // 默认：本页不允许被任何站点 iframe（含同源），扫码确认页是靠扫码打开的，
+    // 不需要嵌套；允许嵌套反而给了点击劫持的着力点。
+    const csp = [...base, "frame-ancestors 'none'"].join("; ");
+    // 例外：中转页必须允许**同源**内嵌。厂商授权页在 iframe 里，授权完成后
+    // 回调 302 到这一页，它本身就是被 frame 的；`frame-ancestors 'none'` 会把
+    // 它拦成一个 chrome-error 黑页——于是「授权成功、页面上什么都没有」，
+    // 控制台里只有一条 Framing violates CSP。只给这一条路径开口。
+    const cspFramed = [...base, "frame-ancestors 'self'"].join("; ");
     return [
       {
         source: "/:path*",
@@ -55,6 +60,14 @@ module.exports = {
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           { key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=()" },
+        ],
+      },
+      {
+        // 放在 catch-all 之后：Next 按规则顺序落响应头，同名的后者覆盖前者。
+        source: "/login/done",
+        headers: [
+          { key: "Content-Security-Policy", value: cspFramed },
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
         ],
       },
       {

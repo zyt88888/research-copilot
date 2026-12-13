@@ -21,6 +21,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { apiJson, errorMessage } from "../../lib/http";
+import { OAUTH_DONE_MSG, safeNext } from "../../lib/oauthBridge";
 
 export type OAuthStatus = {
   provider: string;
@@ -86,6 +87,20 @@ export default function ScanPanel({
     const pick = providers.find((p) => p.ready) ?? providers[0];
     if (pick) setActive(pick.provider as ProviderKey);
   }, [providers, active]);
+
+  // 真实通道的授权页在 iframe 里，厂商回调也落在 iframe 内，后端把回调
+  // 统一改跳 /login/done，由那一页 postMessage 回来——这里负责整页跳转。
+  // 只认同源消息：`event.origin` 是唯一可信的来源标记，别信 data 里的字段。
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== window.location.origin) return;
+      const data = e.data as { type?: string; next?: string } | null;
+      if (!data || data.type !== OAUTH_DONE_MSG) return;
+      window.location.replace(safeNext(typeof data.next === "string" ? data.next : null));
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
 
   const current = providers.find((p) => p.provider === active);
 
@@ -195,6 +210,12 @@ function OAuthFrame({
       <div className="scan-hint">
         在手机上打开{label}，扫一扫上面的二维码并确认授权。
       </div>
+      {/* sandbox 没给 allow-top-navigation（给了等于让 iframe 能劫持整页），
+          所以回调必须靠父窗口代跳；万一厂商页面设了 X-Frame-Options 直接
+          拒绝被内嵌，这里还有一条顶层的路。 */}
+      <a className="scan-newwin" href={src} target="_blank" rel="noreferrer noopener">
+        二维码没显示出来？在新窗口打开
+      </a>
     </div>
   );
 }
