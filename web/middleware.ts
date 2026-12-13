@@ -14,7 +14,11 @@ import { NextResponse, type NextRequest } from "next/server";
 // 与 backend/app/settings.py 的 SESSION_COOKIE 保持一致
 const SESSION_COOKIE = "rc_session";
 
-const PUBLIC_PREFIXES = ["/login"];
+// `/o` 是手机端扫码确认页：扫码的人此刻**必然没有会话**（他那台手机还没登录），
+// 拦掉等于把扫码流程掐死在第一个页面。票据本身有 id + 180 秒有效期 +
+// 一次性消费，页面能打开不代表能确认成功。
+// 前缀匹配用的是 `p` 或 `p/`，所以 "/o" 不会误放行 "/onboard"。
+const PUBLIC_PREFIXES = ["/login", "/o"];
 
 export function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;

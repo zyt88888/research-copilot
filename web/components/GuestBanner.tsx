@@ -15,13 +15,16 @@
  */
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { apiJson } from "../lib/http";
+import { usePathname } from "next/navigation";
+import { apiJson, isAnonymousPath } from "../lib/http";
 
 export default function GuestBanner() {
+  const pathname = usePathname();
   const [notice, setNotice] = useState("");
   const [total, setTotal] = useState(0);
 
   useEffect(() => {
+    if (isAnonymousPath(pathname)) return;
     let alive = true;
     apiJson<{ notice?: string }>("/api/auth/me")
       .then((d) => { if (alive) setNotice(d.notice || ""); })
@@ -30,7 +33,7 @@ export default function GuestBanner() {
       .then((d) => { if (alive) setTotal(d.total || 0); })
       .catch(() => { /* 拿不到数量就只说「会转过去」，不影响提示条本身 */ });
     return () => { alive = false; };
-  }, []);
+  }, [pathname]);
 
   if (!notice) return null;
 

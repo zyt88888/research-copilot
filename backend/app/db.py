@@ -50,9 +50,48 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     is_guest INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 1,
+    -- 扫码登录只证明「这个微信/QQ 是本人」，拿不到学校、院系、身份。
+    -- 所以扫码建出来的账号一律 onboarded=0，必须补完资料才能用会耗资源的
+    -- 接口；老账号与邮箱注册默认 1，升级后不会被弹到资料页。
+    onboarded INTEGER NOT NULL DEFAULT 1,
+    institution TEXT NOT NULL DEFAULT '',
+    department TEXT NOT NULL DEFAULT '',
+    research_field TEXT NOT NULL DEFAULT '',
+    avatar TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT '',
     last_login_at TEXT,
     expires_at TEXT
+);
+-- 第三方身份与本地账号的绑定关系。provider+subject 唯一：同一个微信 openid
+-- 只能绑一个本地账号，重复扫码走进「已有绑定 → 直接登它」而不是建新号。
+CREATE TABLE IF NOT EXISTS oauth_identities (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    nickname TEXT DEFAULT '',
+    avatar TEXT DEFAULT '',
+    union_id TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    last_login_at TEXT,
+    UNIQUE (provider, subject)
+);
+-- 扫码票据：PC 端出码后轮询的就是这一行。status 由 pending 变 confirmed
+-- 只有手机端确认这一条路径能改，PC 端只能读，不会自己给自己发通行证。
+CREATE TABLE IF NOT EXISTS oauth_tickets (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    subject TEXT,
+    nickname TEXT DEFAULT '',
+    avatar TEXT DEFAULT '',
+    next_path TEXT NOT NULL DEFAULT '/',
+    -- 领取密钥：只发给发起出码的那个浏览器。没有它，任何人只要看到二维码
+    -- 就能先一步取走会话，让受害者登进攻击者的账号（QRLJacking）。
+    claim_secret TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    confirmed_at TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
@@ -253,9 +292,39 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     is_guest BOOLEAN NOT NULL DEFAULT FALSE,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    -- 扫码登录拿不到学术身份，建出来的账号 onboarded=FALSE，必须补资料
+    onboarded BOOLEAN NOT NULL DEFAULT TRUE,
+    institution TEXT NOT NULL DEFAULT '',
+    department TEXT NOT NULL DEFAULT '',
+    research_field TEXT NOT NULL DEFAULT '',
+    avatar TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT '',
     last_login_at TEXT,
     expires_at TEXT
+);
+CREATE TABLE IF NOT EXISTS oauth_identities (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    nickname TEXT DEFAULT '',
+    avatar TEXT DEFAULT '',
+    union_id TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    last_login_at TEXT,
+    UNIQUE (provider, subject)
+);
+CREATE TABLE IF NOT EXISTS oauth_tickets (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    subject TEXT,
+    nickname TEXT DEFAULT '',
+    avatar TEXT DEFAULT '',
+    next_path TEXT NOT NULL DEFAULT '/',
+    created_at TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    confirmed_at TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
@@ -600,6 +669,15 @@ def init_db() -> None:
                 "ALTER TABLE papers ADD COLUMN category_source TEXT DEFAULT 'rule'",
                 "ALTER TABLE papers ADD COLUMN category_confidence REAL DEFAULT 0",
                 "ALTER TABLE papers ADD COLUMN is_scanned INTEGER DEFAULT 0",
+                # 扫码登录：老库建表语句里没有这四列，CREATE TABLE IF NOT EXISTS
+                # 不会补。default 1 是刻意的——存量账号都是邮箱注册的完整账号，
+                # 升级后不该被弹到资料完善页。
+                "ALTER TABLE users ADD COLUMN onboarded INTEGER NOT NULL DEFAULT 1",
+                "ALTER TABLE users ADD COLUMN institution TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE users ADD COLUMN department TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE users ADD COLUMN research_field TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE oauth_tickets ADD COLUMN claim_secret TEXT NOT NULL DEFAULT ''",
                 # 阶段 B：所有业务表加归属。默认 '' 是刻意的 fail-closed——
                 # 老库里的存量行在 migrate_add_users.py 跑之前不属于任何人，
                 # 任何带 user_id 过滤的查询都看不到它们，不会有数据外泄。
@@ -634,6 +712,11 @@ def init_db() -> None:
                 "CREATE INDEX IF NOT EXISTS idx_vcodes_lookup "
                 "ON verification_codes(account, purpose, sent_at DESC)",
                 "CREATE INDEX IF NOT EXISTS idx_rate_key_at ON rate_events(key, at)",
+                # 扫码票据按过期时间清理（sweep），绑定关系按 user_id 反查
+                "CREATE INDEX IF NOT EXISTS idx_oauth_tickets_exp "
+                "ON oauth_tickets(expires_at)",
+                "CREATE INDEX IF NOT EXISTS idx_oauth_identity_user "
+                "ON oauth_identities(user_id)",
             ):
                 conn.execute(stmt)
             # content_hash 唯一约束改成 (user_id, content_hash)：两个用户各自上传
@@ -695,6 +778,13 @@ def _init_pg_schema(pool) -> None:
             "ALTER TABLE papers ADD COLUMN IF NOT EXISTS category_source TEXT DEFAULT 'rule'",
             "ALTER TABLE papers ADD COLUMN IF NOT EXISTS category_confidence REAL DEFAULT 0",
             "ALTER TABLE papers ADD COLUMN IF NOT EXISTS is_scanned INTEGER DEFAULT 0",
+            # 扫码登录新增列（老库补列；新库上面 CREATE TABLE 已带）
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarded BOOLEAN NOT NULL DEFAULT TRUE",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS institution TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS department TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS research_field TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE oauth_tickets ADD COLUMN IF NOT EXISTS claim_secret TEXT NOT NULL DEFAULT ''",
             # 阶段 B：老库补归属列。新库的 CREATE TABLE 已带 REFERENCES，
             # 这里刻意不带外键约束——给存量行加 FK 要求被引用的 users 行已存在，
             # 而存量归属要等 migrate_add_users.py 才确定。级联清理由应用层负责
@@ -718,6 +808,12 @@ def _init_pg_schema(pool) -> None:
             "ON papers(user_id, category, subcategory)")
         conn.raw.execute(
             "CREATE INDEX IF NOT EXISTS idx_rate_key_at ON rate_events(key, at)")
+        conn.raw.execute(
+            "CREATE INDEX IF NOT EXISTS idx_oauth_tickets_exp "
+            "ON oauth_tickets(expires_at)")
+        conn.raw.execute(
+            "CREATE INDEX IF NOT EXISTS idx_oauth_identity_user "
+            "ON oauth_identities(user_id)")
         # content_hash 唯一索引从「全局」改成「按用户」：多租户下两个用户可以
         # 各自上传同一篇论文，旧的全局唯一索引会误伤第二个人（提示词 4.1 明确要求）。
         # 按数据现状自适应：已有重复就降级成普通索引，去重后重启自动升级。
@@ -778,6 +874,23 @@ def query(sql: str, params: Iterable[Any] = ()) -> list[Any]:
 def execute(sql: str, params: Iterable[Any] = ()) -> None:
     with get_conn() as conn:
         conn.execute(sql, params)
+
+
+def execute_rowcount(sql: str, params: Iterable[Any] = ()) -> int:
+    """执行并返回受影响行数。
+
+    专门给「条件更新抢占唯一一次机会」用（扫码票据 confirmed → claimed、
+    游客数据接管等）。先 SELECT 再 UPDATE 会有竞态：两个请求同时读到同一
+    状态，两个都会继续往下走；`UPDATE ... WHERE status='x'` 配合真实影响
+    行数才是原子的，命中 0 行的那个必须停手。
+    """
+    with get_conn() as conn:
+        cur = conn.execute(sql, params)
+        try:
+            n = cur.rowcount
+        except Exception:  # pragma: no cover - 驱动差异，宁可保守认为没命中
+            return 0
+        return n if isinstance(n, int) and n > 0 else 0
 
 
 def row_to_dict(row: Any) -> dict:

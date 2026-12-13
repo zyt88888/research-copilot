@@ -1,0 +1,152 @@
+/* 资料完善页：整屏单卡，和登录页同一套深色底纹，但不做左右分栏——
+   这一页只有一个短表单，分栏会让人以为左半边还有别的内容。 */
+body:has(.onboard-shell) .topbar,
+body:has(.onboard-shell) .guest-banner { display: none; }
+body:has(.onboard-shell) { background: #f8fafc; }
+body:has(.onboard-shell)::before { display: none; }
+body:has(.onboard-shell) main {
+  padding: 0;
+  max-width: none;
+  margin: 0;
+}
+
+.onboard-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 32px 16px;
+  background:
+    radial-gradient(1200px 500px at 50% -10%, rgba(99, 102, 241, 0.12), transparent 60%),
+    #f8fafc;
+}
+
+.onboard-card {
+  width: 100%;
+  max-width: 560px;
+  padding: 32px 30px 26px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.09);
+}
+
+.onboard-head { text-align: center; margin-bottom: 22px; }
+.onboard-mark {
+  width: 46px; height: 46px;
+  margin: 0 auto 12px;
+  display: grid; place-items: center;
+  border-radius: 13px;
+  background: var(--brand-grad);
+  font-size: 22px;
+}
+.onboard-head h1 {
+  margin: 0 0 8px;
+  font-size: 22px;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+.onboard-head p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+.onboard-loading {
+  padding: 28px 0;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 13.5px;
+}
+
+.onboard-form { display: flex; flex-direction: column; gap: 16px; }
+
+.onboard-field { display: flex; flex-direction: column; gap: 6px; }
+.onboard-field label,
+.onboard-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.onboard-field label b,
+.onboard-label b { color: var(--err); font-weight: 700; margin-left: 2px; }
+.onboard-opt {
+  margin-left: 6px;
+  color: var(--ink-3);
+  font-weight: 400;
+  font-size: 12px;
+}
+
+.onboard-field input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  transition: border-color .15s var(--ease), box-shadow .15s var(--ease);
+}
+.onboard-field input:focus {
+  outline: none;
+  border-color: var(--brand-light);
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.14);
+}
+.onboard-field input[aria-invalid="true"] { border-color: var(--err); }
+
+.onboard-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+.onboard-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.onboard-roles button {
+  padding: 7px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all .15s var(--ease);
+}
+.onboard-roles button:hover { border-color: var(--brand-light); }
+.onboard-roles button[data-active="true"] {
+  background: rgba(99, 102, 241, 0.1);
+  border-color: var(--brand);
+  color: var(--brand-dark);
+  font-weight: 600;
+}
+
+.onboard-hint {
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.onboard-msg.err { color: var(--err); font-size: 12px; }
+
+.onboard-submit {
+  margin-top: 4px;
+  padding: 12px 18px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--brand-grad);
+  color: #fff;
+  font: inherit;
+  font-size: 14.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: filter .15s var(--ease);
+}
+.onboard-submit:hover:not(:disabled) { filter: brightness(1.06); }
+.onboard-submit:disabled { opacity: .6; cursor: default; }
+
+@media (max-width: 560px) {
+  .onboard-card { padding: 24px 18px 20px; border-radius: 14px; }
+  .onboard-row { grid-template-columns: 1fr; }
+  .onboard-head h1 { font-size: 20px; }
+}

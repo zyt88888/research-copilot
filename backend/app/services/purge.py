@@ -211,6 +211,14 @@ def _loop() -> None:
             purge_expired_guests()
         except Exception:
             log.exception("过期游客扫描失败")
+        # 扫码票据顺带清一遍：它和游客会话一样是「过点就没用」的短命行。
+        # 读取时也会判过期（poll 返回 expired），这里只防表无限增长。
+        try:
+            from . import oauth, oauth_demo
+            oauth.sweep()
+            oauth_demo.sweep()
+        except Exception:
+            log.exception("过期扫码票据清理失败")
 
 
 def start_scheduler() -> None:

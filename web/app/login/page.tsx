@@ -21,10 +21,10 @@ import {
   strength,
   validatePassword,
 } from "../../lib/password";
+import ScanPanel, { type Channels } from "./ScanPanel";
 import "./auth.css";
 
-type Mode = "login" | "register" | "reset";
-type Channels = { email: boolean; sms: boolean; sms_provider?: string | null };
+type Mode = "scan" | "login" | "register" | "reset";
 
 const COUNTDOWN_SECONDS = 60;
 
@@ -65,9 +65,13 @@ function useCountdown() {
 }
 
 export default function LoginPage() {
-  const [mode, setMode] = useState<Mode>("login");
+  // 默认落在扫码：新用户不需要邮箱验证码就能进站，扫码后补身份。
+  // 邮箱通道没配的环境里，密码登录也走不通（注册要验证码），扫码是唯一活路。
+  const [mode, setMode] = useState<Mode>("scan");
   const [next, setNext] = useState("/");
   const [channels, setChannels] = useState<Channels>({ email: false, sms: false });
+  // 扫码回调失败时后端 302 回 /login?oauth_error=...，这里接住并原样展示。
+  const [oauthError, setOauthError] = useState("");
   // 找回密码成功后的绿色提示：带回登录 Tab 显示，避免用户以为没成功
   const [notice, setNotice] = useState("");
   // 来自游客提示条的「注册并保留数据」：注册时后端会迁移游客数据
@@ -83,6 +87,13 @@ export default function LoginPage() {
     setNext(raw.startsWith("/") && !raw.startsWith("//") ? raw : "/");
     // 游客提示条上的「注册正式账号」直接落到注册 Tab，省一次手动切换
     if (sp.get("mode") === "register") setMode("register");
+    // 扫码回调失败：后端把原因塞在 oauth_error 里跳回来。这条不落到
+    // 登录表单的 notice 上——那条是绿色的成功样式，红绿反了会误导。
+    const oe = sp.get("oauth_error");
+    if (oe) {
+      setOauthError(oe);
+      setMode("login");
+    }
     // keep=1 表示「带着游客数据来注册」，注册页要先把这件事说清楚
     if (sp.get("keep") === "1") setKeepGuest(true);
   }, []);
@@ -145,21 +156,51 @@ export default function LoginPage() {
             <div className="auth-tabs" role="tablist" aria-label="登录或注册">
               <button
                 role="tab"
+                aria-selected={mode === "scan"}
+                data-active={mode === "scan"}
+                onClick={() => { setOauthError(""); setNotice(""); setMode("scan"); }}
+              >
+                扫码登录
+              </button>
+              <button
+                role="tab"
                 aria-selected={mode === "login"}
                 data-active={mode === "login"}
-                onClick={() => { setNotice(""); setMode("login"); }}
+                onClick={() => { setOauthError(""); setNotice(""); setMode("login"); }}
               >
-                登录
+                密码登录
               </button>
               <button
                 role="tab"
                 aria-selected={mode === "register"}
                 data-active={mode === "register"}
-                onClick={() => setMode("register")}
+                onClick={() => { setOauthError(""); setMode("register"); }}
               >
                 注册
               </button>
             </div>
+          )}
+
+          {oauthError && (
+            <div className="auth-banner" role="alert">
+              {oauthError}
+              <button
+                type="button"
+                className="auth-banner-x"
+                onClick={() => setOauthError("")}
+                aria-label="关闭提示"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          {mode === "scan" && (
+            <ScanPanel
+              channels={channels}
+              next={next}
+              onSwitch={() => { setOauthError(""); setMode("login"); }}
+            />
           )}
 
           {mode === "login" && (

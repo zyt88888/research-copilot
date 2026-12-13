@@ -96,7 +96,18 @@ try {
         Write-Step "启动后端（:8000）与前端（:3100）"
         if (-not (Test-Path (Join-Path $Backend "app\main.py"))) { Fail "找不到 backend\app\main.py，请在仓库内执行" }
 
-        if (-not (Test-Url "http://127.0.0.1:8000/api/health")) {
+        # 版本标记接口：只有当前代码才有的路由。
+        # 只看 /api/health 是不够的——端口上完全可能是上一版遗留的后端，
+        # 它同样「健康」，但登录接口会 404，回归会以「登录失败（404）」
+        # 这种看不出根因的方式全军覆没（本机实测过一次）。
+        if (-not (Test-Url "http://127.0.0.1:8000/api/auth/channels")) {
+            if (Test-Url "http://127.0.0.1:8000/api/health") {
+                Fail @"
+8000 端口上有一个后端，但它不是当前代码（缺少 /api/auth/channels）。
+先停掉它再跑，否则用例会以「登录 404」失败：
+  Get-NetTCPConnection -State Listen -LocalPort 8000 | ForEach-Object { Stop-Process -Id `$_.OwningProcess -Force }
+"@
+            }
             # 前端跑在 3100，后端默认只放行 3000；子进程继承这个环境变量
             $env:CORS_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3100,http://127.0.0.1:3100"
             # 独立数据目录：用例会上传论文、建账号，写进演示库就脏了
@@ -111,7 +122,10 @@ try {
                 -ErrLog (Join-Path $Logs "server_uitest_backend.err.log")
         } else { Write-Host "后端已在运行，复用" }
 
-        if (-not (Test-Url "http://127.0.0.1:3100/login")) {
+        # 同样用标记接口而不是 /login：老版本的前端也能把 /login 渲染成 200，
+        # 复用上去会得到「页面在、但元素对不上」的假失败。走 /api/auth/channels
+        # 还顺带验证了 3100 的 /api 代理确实指向当前后端。
+        if (-not (Test-Url "http://127.0.0.1:3100/api/auth/channels")) {
             $procs += Start-Hidden -FilePath "cmd.exe" `
                 -Arguments @("/c", "npm run dev -- -p 3100") `
                 -WorkDir $Web `

@@ -111,6 +111,24 @@ SMS_ACCESS_KEY_ID = os.getenv("SMS_ACCESS_KEY_ID", "").strip()
 SMS_ACCESS_KEY_SECRET = os.getenv("SMS_ACCESS_KEY_SECRET", "").strip()
 SMS_REGION = os.getenv("SMS_REGION", "ap-guangzhou")
 
+# ---- 扫码登录（微信开放平台 · 网站应用 / QQ 互联）----
+# 两组凭据都需要企业主体与已备案的回调域名，申请入口见 README 6.13。
+# 未填时对应通道在 /api/auth/channels 里是 ready:false 并列出缺哪几项，
+# 前端不渲染入口——不做「能点但一定失败」的按钮。
+WECHAT_APP_ID = os.getenv("WECHAT_APP_ID", "").strip()
+WECHAT_APP_SECRET = os.getenv("WECHAT_APP_SECRET", "").strip()
+QQ_APP_ID = os.getenv("QQ_APP_ID", "").strip()
+QQ_APP_KEY = os.getenv("QQ_APP_KEY", "").strip()
+# 回调地址前缀，必须与平台后台登记的域名逐字一致（含端口）。
+# 留空时退回 FRONTEND_ORIGIN；不能用请求 Host 推导：反代后面会推成容器内地址。
+OAUTH_REDIRECT_BASE = os.getenv("OAUTH_REDIRECT_BASE", "").strip()
+# 票据有效期：授权页停留太久（扫码后又走开）就不该还能换 token。
+OAUTH_STATE_TTL = int(os.getenv("OAUTH_STATE_TTL", "600"))
+# 演示通道：本站自己签发的扫码身份，用来在没有微信/QQ 资质的环境里
+# 把「出码→手机确认→PC 登录→补资料」整条链路跑通并被自动化测试覆盖。
+# 生产环境必须显式打开（默认关闭），因为它等价于「点一下就能建号」。
+OAUTH_DEMO_ENABLED = os.getenv("OAUTH_DEMO_ENABLED", "0") == "1"
+
 # ---- 反向代理与配额 ----
 # 只有来自这些地址的请求才相信 X-Forwarded-For。默认包含回环与私有网段：
 # docker-compose 里后端只在内网、由 web 容器（同网段）转发，属于这个范围。

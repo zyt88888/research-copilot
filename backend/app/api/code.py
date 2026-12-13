@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from ..deps import get_current_user
+from ..deps import get_current_user, require_onboarded
 from ..services import codeexec, ratelimit
 from ..settings import CODE_RUNS_PER_HOUR
 
@@ -18,7 +18,7 @@ class CodeReq(BaseModel):
 
 
 @router.post("/run")
-def run(req: CodeReq, user: dict = Depends(get_current_user)):
+def run(req: CodeReq, user: dict = Depends(require_onboarded)):
     """执行一段 Python（pandas/numpy/scipy/matplotlib 可用），返回 stdout 与图片产物。
 
     每人每小时限次：沙箱是**真起子进程**跑 numpy/pandas，一次几十到几百 MB

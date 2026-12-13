@@ -3,6 +3,7 @@ import "./globals.css";
 import Link from "next/link";
 import UserMenu from "../components/UserMenu";
 import GuestBanner from "../components/GuestBanner";
+import OnboardGuard from "../components/OnboardGuard";
 
 export const metadata: Metadata = {
   description: "PDF 细粒度解析、抗幻觉 RAG、引用图谱、翻译、Copilot、Agent 闭环",
@@ -40,6 +41,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         </header>
         {/* 游客才渲染；未登录或正式账号时返回 null，不占位 */}
         <GuestBanner />
+        {/* 扫码账号资料未补完时把人送去 /onboard。只做体验，强制在服务端 */}
+        <OnboardGuard />
         <main>{children}</main>
         <script src="/health.js" defer />
       </body>

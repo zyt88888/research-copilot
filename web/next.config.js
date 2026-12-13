@@ -35,6 +35,12 @@ module.exports = {
       `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
       // 前后端同源（C-0 同源代理），因此不需要放行任何外部 connect
       "connect-src 'self'",
+      // 扫码登录：微信 / QQ 的二维码由厂商页面渲染，只能内嵌。
+      // 不写这一条，iframe 会被 default-src 'self' 拦成一块空白——
+      // 而且报错只在控制台里，界面上看就是「二维码没出来」。
+      "frame-src 'self' https://open.weixin.qq.com https://graph.qq.com",
+      // 本页不允许被任何站点 iframe（含同源），扫码确认页是靠扫码打开的，
+      // 不需要嵌套；允许嵌套反而给了点击劫持的着力点。
       "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",

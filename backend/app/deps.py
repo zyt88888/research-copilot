@@ -174,3 +174,19 @@ def optional_user(request: Request) -> dict | None:
 
 def is_guest(user: dict) -> bool:
     return bool(user.get("is_guest"))
+
+
+def require_onboarded(user: dict = Depends(get_current_user)) -> dict:
+    """扫码登录建出来的新账号必须先补完身份资料，才能做会消耗资源的事。
+
+    前端会读 `/api/auth/me` 的 `onboarded` 把人送去 `/onboard`，但前端守卫
+    拦不住直接打接口的脚本——所以问答、上传、代码执行这类要花 LLM 额度或
+    磁盘的接口，必须在服务端再拦一次。
+
+    428 而不是 403 是刻意的：403 的语义是「你没有权限」，而这里用户是有
+    权限的，只是前置条件没满足。前端据此跳资料页而不是显示错误。
+    """
+    value = user.get("onboarded")
+    if not int(1 if value is None else value):
+        raise HTTPException(status_code=428, detail="请先完善身份信息")
+    return user

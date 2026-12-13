@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ..db import execute, get_conn, loads, query
-from ..deps import get_current_user
+from ..deps import get_current_user, require_onboarded
 from ..services import agent, copilot, figures, graph, rag, ratelimit, survey, translate
 from ..settings import CHAT_PER_MINUTE
 from ..services.rag import answer as rag_answer
@@ -18,7 +18,7 @@ router = APIRouter(tags=["chat"])
 
 
 @router.post("/api/chat")
-def chat(payload: dict, user: dict = Depends(get_current_user)):
+def chat(payload: dict, user: dict = Depends(require_onboarded)):
     # 问答是唯一会真实调用 LLM 的高频接口，不限额等于把 API 额度交给任何人
     # （游客也能拿到会话）。按人每分钟限次，正常使用碰不到。
     ok, retry = ratelimit.hit(f"chat:{user['id']}", CHAT_PER_MINUTE, 60)
@@ -61,7 +61,7 @@ def chat(payload: dict, user: dict = Depends(get_current_user)):
 
 
 @router.post("/api/compare")
-def compare(payload: dict, user: dict = Depends(get_current_user)):
+def compare(payload: dict, user: dict = Depends(require_onboarded)):
     paper_ids = payload.get("paper_ids")
     aspect = payload.get("aspect") or "核心方法、参数规模与实验结论"
     if not paper_ids or len(paper_ids) < 2:
@@ -90,7 +90,7 @@ def future(paper_ids: str | None = None,
 
 
 @router.post("/api/survey")
-def survey_api(payload: dict, user: dict = Depends(get_current_user)):
+def survey_api(payload: dict, user: dict = Depends(require_onboarded)):
     """基于引用图谱 + 库内真实元数据生成领域简短综述。"""
     ids = payload.get("paper_ids") or None
     return survey.generate(user["id"], payload.get("topic"), ids,

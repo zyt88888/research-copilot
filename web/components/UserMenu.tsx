@@ -14,7 +14,9 @@
  */
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { apiJson } from "../lib/http";
+import { usePathname } from "next/navigation";
+import { apiJson, isAnonymousPath } from "../lib/http";
+import { invalidateMe, loadMe } from "../lib/me";
 
 type User = {
   id: string;
@@ -26,27 +28,37 @@ type User = {
 };
 
 export default function UserMenu() {
+  const pathname = usePathname();
   const [user, setUser] = useState<User | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    // 登录页 / 手机扫码确认页本来就没有会话，请求必然 401。
+    // 不发这一下，公开页的控制台就不会留一串看不懂的红字。
+    if (isAnonymousPath(pathname)) return;
     let alive = true;
     const load = () => {
-      apiJson<{ user: User }>("/api/auth/me")
-        .then((d) => { if (alive) setUser(d.user); })
+      // 与资料完善守卫共用同一个请求：两者是并行挂载的，各发一次就是
+      // 每个页面两次 /me。改完资料时先让它失效再取，否则顶栏还是旧昵称。
+      loadMe()
+        .then((d) => { if (alive && d?.user) setUser(d.user as User); })
         .catch(() => { /* 401 已由 lib/http 统一跳登录 */ });
     };
     load();
     // 设置页改完昵称/身份后发这个事件，顶栏立刻跟着变；
     // 否则要刷新整页才看到新昵称，用户会以为没保存上。
-    window.addEventListener("rc:profile-updated", load);
+    const onUpdated = () => {
+      invalidateMe();
+      load();
+    };
+    window.addEventListener("rc:profile-updated", onUpdated);
     return () => {
       alive = false;
-      window.removeEventListener("rc:profile-updated", load);
+      window.removeEventListener("rc:profile-updated", onUpdated);
     };
-  }, []);
+  }, [pathname]);
 
   // 点外部 / Esc 关闭
   useEffect(() => {

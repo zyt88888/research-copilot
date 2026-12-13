@@ -31,10 +31,32 @@ export class HttpError extends Error {
  */
 let redirectingToLogin = false;
 
+/**
+ * 这些路径**不因为 401 跳登录**，因为它们本来就该匿名可访问。
+ *
+ * `/o/*` 是手机端扫码确认页：扫码的人那台手机必然没有会话，而根布局里的
+ * `UserMenu` 会替每一页请求 `/api/auth/me`。少了这条豁免，确认页刚渲染就被
+ * 自己那次 401 弹去登录页——表现为「扫码后手机上只看到登录页」，而且看不出
+ * 是谁触发的跳转。
+ */
+const NO_REDIRECT_PREFIXES = ["/login", "/o/"];
+
+/**
+ * 当前路径是否属于「本来就该匿名可访问」的页面。
+ *
+ * 除了 401 不跳转，还有一个用处：根布局里的 `UserMenu` / `GuestBanner`
+ * 会替每一页请求 `/api/auth/me` 与论文列表。在这些页面上这意味着必然两次
+ * 401——功能上无害，但控制台会留一串红字，排查真正的问题时很碍事。
+ */
+export function isAnonymousPath(pathname: string | null | undefined): boolean {
+  if (!pathname) return false;
+  return NO_REDIRECT_PREFIXES.some((p) => pathname.startsWith(p));
+}
+
 function redirectToLogin(): void {
   if (typeof window === "undefined" || redirectingToLogin) return;
   const here = window.location.pathname + window.location.search;
-  if (here.startsWith("/login")) return;
+  if (isAnonymousPath(window.location.pathname)) return;
   redirectingToLogin = true;
   window.location.replace(`/login?next=${encodeURIComponent(here)}`);
 }

@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from ..db import get_conn
-from ..deps import get_current_user
+from ..deps import get_current_user, require_onboarded
 from ..settings import (EMBEDDING_DIM, MAX_PAPERS_PER_USER,
                         MAX_STORAGE_MB_PER_USER, user_subdir)
 from ..services import (citation_quality, classify, dedup, drill, figures, jobs, parse_worker,
@@ -533,7 +533,7 @@ def job_commit(job_id: str, overwrite_id: str | None = Form(None),
 @router.post("/upload")
 def upload(file: UploadFile = File(...), overwrite_id: str | None = Form(None),
            force: bool = Form(False), sync: bool = Form(False),
-           user: dict = Depends(get_current_user)):
+           user: dict = Depends(require_onboarded)):
     """上传受理：校验 → 落盘 → 写 jobs 表 → 202 返回，不再等待解析。
 
     任务由每个 uvicorn worker 的消费线程从 jobs 表领取；即使请求落到另一个

@@ -38,6 +38,18 @@ PUBLIC = {
     "POST /api/auth/reset/send",
     "POST /api/auth/reset",
     "POST /api/auth/logout",        # 用 optional_user：没登录也允许（幂等登出）
+    # ---- 扫码登录：这六条必须是匿名的，理由不是"图方便" ----
+    # start / callback 是浏览器直接跳转的目标（微信/QQ 授权页回来后落到这里），
+    # 此刻用户还没有会话；ticket / peek / confirm / poll 是"电脑出码、手机确认"
+    # 的两端握手，两端一开始都没有会话。
+    # 它们的安全性不靠会话，而是靠：一次性 state、票据 180~600 秒过期、
+    # 条件更新只能确认一次。任何一条加上鉴权，扫码流程会在第一步就断掉。
+    "GET /api/auth/oauth/{provider}/start",
+    "GET /api/auth/oauth/{provider}/callback",
+    "POST /api/auth/oauth/demo/ticket",
+    "GET /api/auth/oauth/demo/peek/{tid}",
+    "POST /api/auth/oauth/demo/confirm",
+    "GET /api/auth/oauth/demo/poll",
 }
 
 # 每条受保护路由的「能让它走到业务逻辑」的最小请求体/参数。

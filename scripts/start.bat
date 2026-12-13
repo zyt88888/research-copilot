@@ -26,7 +26,9 @@ if not exist "%ROOT%backend\app\main.py" (
 
 echo 后端目录：%ROOT%
 echo 正在启动后端（端口 8000）...
-start "科研小助手-后端" cmd /k "cd /d %ROOT%backend && set PYTHONUTF8=1& python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+rem OAUTH_DEMO_ENABLED=1 打开「演示扫码通道」，供本地无微信/QQ 开放平台资质时体验扫码登录。
+rem 该通道由本站自签二维码，不是微信/QQ 官方扫码；生产部署请去掉此项，改用真凭据。
+start "科研小助手-后端" cmd /k "cd /d %ROOT%backend && set PYTHONUTF8=1& set OAUTH_DEMO_ENABLED=1& python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
 timeout /t 5 >nul
 
@@ -45,6 +47,8 @@ echo ============================================================
 echo  启动完成
 echo    后端文档 : http://localhost:8000/docs
 echo    前端页面 : http://localhost:3000
+echo  登录页已启用「演示扫码通道」（本站自签二维码，非微信/QQ 官方）；
+echo  未配置 WECHAT_APP_ID / QQ_APP_ID 时，微信、QQ 两个通道会显示为未开通。
 echo  请保持「科研小助手-后端」「科研小助手-前端」两个窗口开着；
 echo  关闭窗口后服务会停止，页面将无法连接后端。
 echo ============================================================

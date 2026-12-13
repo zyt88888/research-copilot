@@ -181,7 +181,9 @@ body:has(.auth-shell) main {
 .auth-tabs {
   position: relative;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* 三个页签：扫码 / 密码 / 注册。留成 1fr 1fr 会让第三个掉到第二行，
+     卡片高度随之跳动。 */
+  grid-template-columns: repeat(3, 1fr);
   gap: 4px;
   padding: 4px;
   background: var(--line-soft);
@@ -195,7 +197,7 @@ body:has(.auth-shell) main {
   border: 0;
   background: transparent;
   padding: 9px 0;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--ink-3);
   border-radius: 9px;
@@ -607,4 +609,150 @@ body:has(.auth-shell) main {
   .auth-card { padding: 20px 15px 18px; border-radius: var(--r-md); }
   .auth-brand h1 { font-size: 28px; }
   .auth-roles button { padding: 6px 11px; font-size: 12px; }
+}
+
+/* ==========================================================================
+   扫码登录
+   三个通道共用一个外壳：顶部通道切换、中间「码」区域、底部兜底入口。
+   二维码区域固定 220px 见方，加载中/失败都占住这个位置，否则从「生成中」
+   切到「有码」时整个卡片会跳一下，用户刚对准的镜头就偏了。
+   ========================================================================== */
+.scan-panel { display: flex; flex-direction: column; }
+
+.scan-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 5px;
+  margin-bottom: 16px;
+  background: var(--line-soft);
+  border-radius: var(--r-md);
+}
+.scan-tabs button {
+  position: relative;
+  padding: 9px 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background .15s var(--ease), color .15s var(--ease);
+}
+.scan-tabs button:hover:not([data-active="true"]) { color: var(--ink); }
+.scan-tabs button[data-active="true"] {
+  background: #fff;
+  color: var(--brand-dark);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+/* 未开通的通道仍然可点——点进去看「缺什么」比灰掉一个按钮有用得多。
+   小圆点只作提示，不改变可点击性。 */
+.scan-dot {
+  display: inline-block;
+  width: 5px; height: 5px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--ink-4);
+  vertical-align: 2px;
+}
+
+.scan-body { display: flex; flex-direction: column; align-items: center; }
+
+.scan-qr-box {
+  width: 236px; height: 236px;
+  display: grid; place-items: center;
+  padding: 8px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+.scan-qr { display: block; border-radius: 4px; }
+.scan-qr-placeholder {
+  width: 220px; height: 220px;
+  display: grid; place-items: center;
+  color: var(--ink-3);
+  font-size: 13px;
+  background:
+    repeating-linear-gradient(45deg, var(--line-soft) 0 8px, #fff 8px 16px);
+  border-radius: 6px;
+}
+
+.scan-status {
+  margin-top: 12px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  min-height: 20px;
+}
+.scan-actions { margin-top: 4px; }
+.scan-fallback {
+  margin-top: 10px;
+  max-width: 300px;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.7;
+  word-break: break-all;
+}
+.scan-fallback code {
+  display: block;
+  margin-top: 2px;
+  padding: 4px 6px;
+  background: var(--line-soft);
+  border-radius: 6px;
+  color: var(--ink-2);
+  font-size: 11.5px;
+}
+
+.scan-frame-wrap { width: 100%; display: flex; flex-direction: column; align-items: center; }
+/* 微信官网的 qrconnect 页约 300×400；给足高度避免内部出现双滚动条 */
+.scan-frame {
+  width: 100%;
+  max-width: 340px;
+  height: 400px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: #fff;
+}
+
+.scan-stub {
+  width: 100%;
+  padding: 16px 18px;
+  background: var(--line-soft);
+  border-radius: var(--r-md);
+  text-align: left;
+}
+.scan-stub-title {
+  margin-bottom: 8px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 650;
+}
+.scan-missing {
+  margin: 0 0 10px;
+  padding-left: 18px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.9;
+}
+.scan-missing code {
+  padding: 1px 5px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 11.5px;
+}
+.scan-hint {
+  margin: 6px 0 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.75;
+}
+
+@media (max-width: 400px) {
+  .scan-qr-box { width: 208px; height: 208px; }
+  .scan-qr-placeholder { width: 192px; height: 192px; }
+  .scan-qr { width: 192px; height: 192px; }
+  .scan-frame { height: 360px; }
 }

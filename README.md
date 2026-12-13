@@ -214,6 +214,11 @@ RC_BASE=http://127.0.0.1:8011 python scripts/demo_e2e.py   # 换端口
 | `SMS_PROVIDER` | `aliyun` / `tencent`；空则手机号通道置灰 | 空 |
 | `SMS_SIGN_NAME` / `SMS_TEMPLATE_CODE` | 短信签名 / 模板号（需备案） | 空 |
 | `SMS_ACCESS_KEY_ID` / `SMS_ACCESS_KEY_SECRET` | 云厂商子账号密钥 | 空 |
+| `WECHAT_APP_ID` / `WECHAT_APP_SECRET` | 微信开放平台「网站应用」凭据（需企业主体 + 备案域名，见 6.15.2） | 空 |
+| `QQ_APP_ID` / `QQ_APP_KEY` | QQ 互联网站应用凭据（同上） | 空 |
+| `OAUTH_REDIRECT_BASE` | 扫码回调地址前缀，必须与平台登记域名逐字一致；空则用 `FRONTEND_ORIGIN` | 空 |
+| `OAUTH_STATE_TTL` | 扫码票据有效期（秒） | `600` |
+| `OAUTH_DEMO_ENABLED` | 演示扫码通道开关。**生产默认关**，打开等于放开「扫码即可建号」入口 | `0` |
 
 > 短信 SDK（阿里云 `alibabacloud_dysmsapi20170525` / 腾讯云 `tencentcloud-sdk-python`）
 > **默认不装**：未开通时 `sms.py` 根本不会 import 它们，装了只是白占镜像体积。
@@ -231,6 +236,14 @@ Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/
 |---|---|---|
 | GET | `/api/health` | 健康检查，返回 `llm` / `embedding` 状态 |
 | GET | `/api/health/deep` | 深度自检：DB / pgvector 版本 / 磁盘剩余 / OCR 可加载性 / 近 5 分钟 worker 心跳；单项失败独立记录，不整体 500 |
+| GET | `/api/auth/channels` | 通道就绪矩阵：`email` / `sms`（含 `sms_missing`）/ `oauth.{wechat,qq,demo}`（各含 `ready`、`missing`）。前端据此决定哪个入口能点 |
+| GET | `/api/auth/oauth/{wechat\|qq}/start?next=` | 开票据 → 302 到厂商授权页（微信 `qrconnect` / QQ `oauth2.0/show?display=pc`）；未配齐时 302 回 `/login?oauth_error=` 并列出缺项 |
+| GET | `/api/auth/oauth/{wechat\|qq}/callback?code=&state=` | 厂商回调：作废 state → code 换 openid → 绑定或建号 → 302 到 `next` 或 `/onboard` |
+| POST | `/api/auth/oauth/demo/ticket` | 演示通道出码，返回 `{tid, scan_path, expires_in}` |
+| GET | `/api/auth/oauth/demo/peek/{tid}` | 手机端确认页读取票据（不含身份，匿名可访问） |
+| POST | `/api/auth/oauth/demo/confirm` | 手机端确认；身份按设备 cookie 签发，同一台手机复用同一账号 |
+| GET | `/api/auth/oauth/demo/poll?tid=` | 电脑端轮询；确认后一次性取走票据并种会话，返回 `redirect`（资料未补完则为 `/onboard?next=`） |
+| PATCH | `/api/auth/profile` | 改昵称 / 身份 / 学校 / 院系 / 研究方向；三项文本补齐后 `onboarded` 自动置真，解锁问答与上传 |
 | GET | `/api/papers?q=&category=&subcategory=&cursor=&limit=` | 文库列表：只回 10 个瘦字段（id/title/category/subcategory/year/num_pages/status/created_at/is_scanned/has_translation），支持关键词、学科/方向两级过滤与游标分页（limit 默认 30、上限 100） |
 | GET | `/api/papers/categories` | 分类字典树（12 个一级学科，每个带 0–8 个二级方向），前端筛选条按它渲染 |
 | GET | `/api/papers/stats` | 单条聚合 SQL 统计 papers / chunks / refs / translations / vectors / ready_papers / ocr_chunks |
@@ -1290,6 +1303,150 @@ cd backend && python -m pytest -q                    # 见下方最新数字
 cd web && npm run typecheck && npm run build
 cd backend && python scripts/gen_taxonomy_ts.py --check   # 前后端分类名是否同步
 ```
+
+---
+
+## 6.15 扫码登录（微信 / QQ）与登录后补身份信息
+
+原来的登录页只有「账号密码 / 邮箱验证码 / 游客」三条路，而**验证码这条路在
+没配 SMTP 的环境里是死的**——按钮都在，点「获取验证码」必然 500。演示机上
+`GET /api/auth/channels` 长期返回 `{"email": false, "sms": false}`，也就是说
+新用户除了点「游客」，没有任何办法进站。这一节把它改成扫码优先。
+
+### 6.15.1 界面与流程
+
+登录页默认页签是「扫码登录」，通道切换为 **微信 / QQ / 演示通道**：
+
+- **微信 / QQ**：`iframe` 加载后端 `/api/auth/oauth/{provider}/start`，后端
+  302 到厂商授权页。二维码内容由厂商签发，本站既拿不到也不该伪造，所以只能
+  内嵌，不能自己画。
+- **演示通道**：后端出票，前端用 `qrcode` 把 `{origin}/o/{tid}` 画成本地二维码。
+  手机扫码打开确认页 → 点「确认登录这台电脑」→ 电脑端 2 秒轮询到结果 → 种会话。
+
+两种通道共用同一条状态机（`oauth_tickets` 一张表）：
+
+```
+pending ──手机确认──> confirmed ──电脑取走──> claimed
+   └──────── 超过 TTL（微信/QQ 600s，演示 180s）────────> 过期
+```
+
+`pending→confirmed` 与 `confirmed→claimed` 都走**条件 UPDATE + 真实影响行数**
+（`db.execute_rowcount`），所以手机连点两下确认只算一次，电脑两个标签页同时
+轮询只有一个能拿到会话，另一个显示「已在另一处登录完成」。
+
+**登录后强制补身份信息。** 第三方只能证明「这个微信是谁」，拿不到学校、院系、
+身份、研究方向。所以扫码建出来的账号 `onboarded=false`：
+
+| 层 | 行为 |
+|---|---|
+| 回调 / 轮询 | 返回 `redirect: /onboard?next=...`，不直接进站 |
+| 前端守卫 | `OnboardGuard` 在任何页面发现 `onboarded=false` 就送去资料页 |
+| 服务端 | `deps.require_onboarded` 对 `/api/chat`、`/api/code/run`、`/api/papers/upload` 等**消耗资源**的接口返回 **428** |
+
+资料页收：称呼、身份、学校/机构、院系/专业（必填）+ 研究方向（可选）。判定
+只卡三项文本——`role` 的默认值 `other` 与用户主动选「其他」无法区分，拿它当
+门槛会把正常人挡在门外。
+
+### 6.15.2 申请资质与配置（微信 / QQ 真实通道）
+
+两家都要求**企业主体 + 已备案的 HTTPS 回调域名**，个人开发者拿不到网站应用：
+
+| 平台 | 入口 | 需要的凭据 | 回调地址填什么 |
+|---|---|---|---|
+| 微信开放平台 | 「网站应用」→ 创建应用 → 微信登录 | `AppID` + `AppSecret` | `https://你的域名/api/auth/oauth/wechat/callback` |
+| QQ 互联 | 创建「网站应用」→ 获取 APP ID/KEY | `QQ_APP_ID` + `QQ_APP_KEY` | `https://你的域名/api/auth/oauth/qq/callback` |
+
+配好 `backend/.env` 后重启后端，`GET /api/auth/channels` 里对应通道会从
+`ready:false` 变成 `ready:true`，登录页的入口自动出现：
+
+```bash
+WECHAT_APP_ID=wx...
+WECHAT_APP_SECRET=...
+QQ_APP_ID=100...
+QQ_APP_KEY=...
+# 必须与平台后台登记的域名逐字一致（含端口）；留空则退回 FRONTEND_ORIGIN
+OAUTH_REDIRECT_BASE=https://你的域名
+OAUTH_STATE_TTL=600
+```
+
+未配齐时 `/start` 会 302 回 `/login?oauth_error=...`，文案直接列出缺哪几项
+（例如「微信登录通道未开通，缺少：WECHAT_APP_SECRET」），**不会渲染一个扫不出
+东西的二维码**。
+
+### 6.15.3 演示通道的边界（为什么它不是"假登录"）
+
+本项目没有微信/QQ 的企业资质，真实通道无法在评审现场跑起来。演示通道的目的
+是让**同一条状态机**能被真的执行、截图和自动化测试，而不是在交付物里留一段
+只能读不能验的代码。三条边界写死在实现里：
+
+1. **界面标明来源**：通道名就叫「演示通道」，说明文字写明「本站签发的演示身份，
+   不对接任何第三方」，不挂任何厂商 logo，也不说自己是微信；
+2. **生产默认关闭**：`OAUTH_DEMO_ENABLED` 默认 `0`。打开它等于对外开放一个
+   「扫码即可建号」的入口，必须由部署者显式决定；
+3. **身份按设备签发**：手机端第一次打开确认页时种一个长期 httpOnly cookie，
+   `subject = sha256(该 cookie)`。同一台手机重复扫码是同一个账号——这是
+   `openid` 的语义，而不是每次随机造一个新用户。
+
+### 6.15.4 实测
+
+演示站（后端 `8020`、前端 `3101`，`OAUTH_DEMO_ENABLED=1`）用两个独立的
+browser context 模拟电脑与手机（不共享 cookie，所以手机确认是真的另一次会话）：
+
+```
+通道页签: 微信 | QQ | 演示通道
+票据: dxq27tPGQyGt_65cScN1tQ2p 有效期 180 秒
+PC 二维码已渲染
+微信未开通，缺: ['WECHAT_APP_ID（微信开放平台 · 网站应用 AppID）',
+                'WECHAT_APP_SECRET（同一应用的 AppSecret）']
+手机页标题: 允许这台电脑登录？
+手机端已确认
+资料页已打开，预填称呼: 陈老师
+填完资料后落地: /
+补完资料后 /api/papers: 200
+无 JS 报错
+```
+
+截图：`docs/screenshots/scan_login_qr.png`（PC 出码）、`scan_notready.png`
+（未开通通道的说明）、`scan_phone.png`（手机确认）、`scan_onboard.png`
+（资料页）、`scan_done.png`（进站后的文库）。
+
+测试：`backend/tests/test_oauth.py` **31 条**，覆盖就绪判定三态、state 一次性
+与过期、票据只能确认/取走一次、领取密钥校验（QRLJacking）、同设备二次扫码
+复用账号、昵称不被覆盖、428 强制、开放重定向、未开通通道不开闸。
+
+### 6.15.5 一个必须堵的漏洞：QRLJacking
+
+二维码是**公开可见**的——同屋的人、投屏、截屏、拍照都能拿到它。如果取件只
+认 `tid`，攻击者可以在受害者点确认之前先确认，然后**受害者那台电脑轮询到的
+就是攻击者的会话**：他一眼看过去是「登录成功」，之后传的论文全进攻击者账号。
+
+所以票据带一个 `claim`（领取密钥，24 字节随机串），只在**出码的那个浏览器
+内存里**：`GET /oauth/demo/poll` 必须带对才给会话，对不上的返回
+`claimed_elsewhere` 且**不消耗票据**，票据留给真正的主人。取件是
+`UPDATE ... WHERE status='confirmed' AND claim_secret=?` 的条件更新，命中 0
+行就什么都不给。
+
+微信/QQ 的真实通道不存在这个问题——它由平台把「扫码的手机」和「已登录的
+微信账号」绑定，本站拿到 code 时身份已确定。`test_claim_requires_the_secret_held_by_the_issuing_browser`
+钉住了这条。
+
+### 6.15.6 改造过程中踩到的三个坑
+
+**一、根布局的 `/me` 把公开页弹走了。** 手机确认页 `/o/{tid}` 必须匿名可访问，
+但根布局里的 `UserMenu` 会替每一页请求 `/api/auth/me`，手机端必然 401，而
+`lib/http.ts` 的 401 处理**无条件整页跳登录**。症状是「扫码后手机上只看到登录
+页」，且完全看不出是谁触发的跳转。修法是把「匿名路径」收成一处定义
+（`isAnonymousPath`），401 不跳、顶栏也不发这个请求。
+
+**二、中间件白名单漏了 `/o`。** `middleware.ts` 原来只放行 `/login`，扫码的人
+那台手机没有会话，第一个页面就被弹走。注意前缀匹配要写成 `pathname === p ||
+pathname.startsWith(p + "/")`——直接 `startsWith("/o")` 会把 `/onboard` 一起放行。
+
+**三、`rate_events` 从来没被测试清理。** SQLite 的测试库是固定路径
+（`%TEMP%/research_copilot_test_data/app.db`）**跨 run 复用**，而限流按 IP +
+1 小时窗口计数。于是同一个小时里跑第二遍 pytest 就会撞上一遍留下的游客配额，
+表现为几条跟限流毫无关系的用例突然 429——「单跑绿、连跑红」。已在
+`tests/conftest.py` 加 autouse 夹具，每个用例前清 `rate_events` 与扫码票据。
 
 ---
 

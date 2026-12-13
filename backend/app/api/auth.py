@@ -8,19 +8,21 @@
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from .. import auth, db
 from ..deps import client_ip, get_current_user, optional_user
-from ..services import purge, ratelimit, verify
+from ..services import oauth, oauth_demo, purge, ratelimit, verify
 from ..settings import (COOKIE_SECURE, GUEST_PER_IP_HOUR, GUEST_TTL_HOURS,
-                        SESSION_COOKIE, SESSION_TTL_DAYS)
+                        OAUTH_STATE_TTL, SESSION_COOKIE, SESSION_TTL_DAYS)
 
 log = logging.getLogger("auth")
 
@@ -65,6 +67,9 @@ class ResetBody(BaseModel):
 class ProfileBody(BaseModel):
     display_name: str | None = None
     role: str | None = None
+    institution: str | None = None
+    department: str | None = None
+    research_field: str | None = None
 
 
 def _now() -> str:
@@ -124,8 +129,16 @@ def _clear_failures(keys: list[str]) -> None:
 # ---------------------------------------------------------------- 基础信息
 @router.get("/channels")
 def get_channels():
-    """前端据此决定手机号选项能不能点：{email:true, sms:false}。"""
-    return verify.channels()
+    """通道就绪矩阵，前端据此决定「哪个入口能点」。
+
+    邮箱/短信两项决定验证码能不能发；`oauth` 三项决定扫码区渲染什么：
+    就绪的渲染授权页或二维码，未就绪的显示缺哪一项配置。历史上这里是
+    `{email, sms}` 两个布尔，扫码登录加进来后仍然保持「一个通道一句话，
+    不猜、不假装」的口径。
+    """
+    out = verify.channels()
+    out["oauth"] = oauth.all_status()
+    return out
 
 
 # 这里曾有 `GET /api/auth/check-account`，注册前查重、免鉴权、无限流。
@@ -148,6 +161,254 @@ def me(user: dict = Depends(get_current_user)):
     if int(user.get("is_guest") or 0):
         out["notice"] = f"游客模式 · 数据仅保留 {GUEST_TTL_HOURS} 小时，退出即清除"
     return out
+
+
+# ---------------------------------------------------------------- 扫码登录
+class DemoTicketBody(BaseModel):
+    next_path: str = "/"
+
+
+class DemoConfirmBody(BaseModel):
+    tid: str
+    nickname: str = ""
+
+
+def _safe_next(path: str) -> str:
+    """只接受站内路径。
+
+    `next` 会被直接放进 302 的 Location，`//evil.com` 是协议相对 URL，
+    浏览器会跳到外站——这是最典型的一处开放重定向。只认「单个 / 开头」，
+    和登录页 `page.tsx` 里的校验保持同一条口径。
+    """
+    p = (path or "/").strip()
+    if not p.startswith("/") or p.startswith("//"):
+        return "/"
+    return p[:200]
+
+
+def _oauth_fail(message: str) -> RedirectResponse:
+    """错误回登录页，交给登录页的提示条展示。
+
+    不用 JSON：这两个地址是浏览器直接跳转进来的（微信/QQ 的回调），
+    返回 JSON 会让用户停在白底黑字的 {"detail": ...} 上。
+    """
+    from urllib.parse import quote
+    return RedirectResponse(f"/login?oauth_error={quote(message)}", status_code=302)
+
+
+def _link_identity(provider: str, ident: dict, request: Request
+                   ) -> tuple[dict, bool]:
+    """把第三方身份换成账号。返回 (user, 是否新建)。
+
+    分支只有三条，但每条都被真实场景逼出来过：
+
+    - **已绑定**：直接登那个账号，并把昵称/头像的变化同步过去。
+      微信昵称是可改的，不同步的话头像会永远停在第一次扫码那天。
+    - **绑定还在、账号没了**：这是删库留了尾巴。把脏绑定清掉、按新身份
+      重建，比抛 500 让人卡死在一个永远登不进去的 openid 上要好。
+    - **没绑定**：建一个 `onboarded=False` 的账号。这是「扫码之后还要填
+      身份信息」的落点——第三方只证明「这个微信是谁」，不知道他是哪个
+      学校的研究生。
+    """
+    subject = ident["subject"]
+    nickname = (ident.get("nickname") or "").strip()[:40]
+    avatar = (ident.get("avatar") or "").strip()[:500]
+    union_id = ident.get("union_id") or ""
+
+    rows = db.query(
+        "SELECT * FROM oauth_identities WHERE provider=? AND subject=?",
+        (provider, subject))
+    if rows:
+        link = dict(rows[0])
+        user = auth.get_user(link["user_id"])
+        if not user:
+            db.execute("DELETE FROM oauth_identities WHERE id=?", (link["id"],))
+        elif not int(user.get("is_active") or 0):
+            raise oauth.OAuthError("该账号已被停用，请联系管理员", 403, "USER_INACTIVE")
+        else:
+            auth.touch_login(user["id"])
+            db.execute(
+                "UPDATE oauth_identities SET last_login_at=?, nickname=?, avatar=? "
+                "WHERE id=?",
+                (_now(), nickname or link.get("nickname") or "",
+                 avatar or link.get("avatar") or "", link["id"]))
+            # 只补空、不覆盖用户自己改过的昵称：资料页填的名字优先级更高。
+            # `LIKE '微信用户%'` 是为了认出「上次扫码自动起的占位名」——
+            # 那种名字本来就是从昵称抄的，昵称变了应当跟着变。
+            if avatar:
+                db.execute("UPDATE users SET avatar=? WHERE id=?",
+                           (avatar, user["id"]))
+            if nickname:
+                placeholder = f"{oauth.PROVIDER_LABELS.get(provider, provider)}用户"
+                db.execute(
+                    "UPDATE users SET display_name=? WHERE id=? AND "
+                    "(display_name='' OR display_name=?)",
+                    (nickname, user["id"], placeholder))
+            return auth.get_user(user["id"]) or user, False
+
+    label = oauth.PROVIDER_LABELS.get(provider, provider)
+    # 账号用 subject 的哈希而不是原文：openid 可能带 `-` `_`，直接当账号名
+    # 会把「归一化账号」的边界搞乱；哈希固定 16 位且天然唯一。
+    digest = hashlib.sha256(subject.encode()).hexdigest()[:16]
+    account = f"{provider}_{digest}@{provider}.local"
+    created = False
+    got = db.query("SELECT * FROM users WHERE account=?", (account,))
+    if got:
+        user = dict(got[0])
+    else:
+        user = auth.create_user(
+            account, None, role="other",
+            display_name=nickname or f"{label}用户",
+            onboarded=False, avatar=avatar)
+        created = True
+    # 并发首扫时两个请求都会走到这里，靠 (provider,subject) 唯一约束让
+    # 后到的那个插入失败——此时绑定已经由先到的建好，读回来即可。
+    try:
+        db.execute(
+            "INSERT INTO oauth_identities (id,provider,subject,user_id,nickname,"
+            "avatar,union_id,created_at,last_login_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (secrets.token_hex(12), provider, subject, user["id"], nickname,
+             avatar, union_id, _now(), _now()))
+    except Exception as exc:
+        if not ("unique" in str(exc).lower() or "duplicate" in str(exc).lower()):
+            raise
+    auth.touch_login(user["id"])
+    return auth.get_user(user["id"]) or user, created
+
+
+def _after_login_target(user: dict, next_path: str) -> str:
+    """登录成功后去哪：资料没补完一律先去 /onboard。"""
+    if not bool(user.get("onboarded")):
+        return f"/onboard?next={next_path}"
+    return next_path
+
+
+@router.get("/oauth/{provider}/start")
+def oauth_start(provider: str, request: Request, next: str = "/"):
+    """发起扫码：开票据 → 302 到厂商授权页。
+
+    票据 id 同时是 OAuth 的 `state`。前端把整个地址塞进 iframe，用户在
+    手机上确认后，厂商会带 code 与 state 回到 callback。
+    """
+    if provider not in ("wechat", "qq"):
+        # 先挡未知通道再开票据：否则会在 oauth_tickets 里留下一行永远
+        # 不会被消费的 provider='weibo' 垃圾数据，等 sweep 来清。
+        raise HTTPException(status_code=404,
+                            detail=f"未知的登录通道：{provider}")
+    ok, retry = ratelimit.hit(f"oauthstart:{client_ip(request)}", 60, 3600)
+    if not ok:
+        raise HTTPException(status_code=429,
+                            detail=f"操作过于频繁，请 {retry} 秒后再试")
+    target = _safe_next(next)
+    try:
+        ticket = oauth.new_ticket(provider, target, OAUTH_STATE_TTL)
+        return RedirectResponse(
+            oauth.authorize_url(provider, ticket["id"]), status_code=302)
+    except oauth.OAuthError as exc:
+        return _oauth_fail(exc.message)
+
+
+@router.get("/oauth/{provider}/callback")
+def oauth_callback(provider: str, request: Request, code: str = "",
+                   state: str = ""):
+    """厂商回调：作废 state → 换身份 → 建会话 → 302。
+
+    顺序不能调：先作废 state 再换 token。反过来的话，同一个回调链接被
+    刷新两次就会换两次 token，第二次必然拿到「授权码已失效」——用户看到
+    的是「明明扫成功了却报错」。
+    """
+    if provider not in ("wechat", "qq"):
+        return _oauth_fail(f"未知的登录通道：{provider}")
+    try:
+        ticket = oauth.consume_state(state, provider)
+        ident = oauth.exchange(provider, code)
+        user, _created = _link_identity(provider, ident, request)
+    except oauth.OAuthError as exc:
+        log.warning("扫码登录失败 provider=%s code=%s msg=%s",
+                    provider, exc.code, exc.message)
+        return _oauth_fail(exc.message)
+
+    target = _after_login_target(user, _safe_next(ticket.get("next_path") or "/"))
+    resp = RedirectResponse(target, status_code=302)
+    _set_session(resp, user["id"], request)
+    return resp
+
+
+@router.post("/oauth/demo/ticket")
+def demo_ticket(body: DemoTicketBody, request: Request,
+                response: Response):
+    """PC 出码。返回 tid 与扫码路径，前端据此渲染二维码并开始轮询。"""
+    ok, retry = ratelimit.hit(f"oauthticket:{client_ip(request)}", 40, 3600)
+    if not ok:
+        raise HTTPException(status_code=429,
+                            detail=f"生成二维码过于频繁，请 {retry} 秒后再试")
+    try:
+        return oauth_demo.new_ticket(_safe_next(body.next_path))
+    except oauth.OAuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+
+
+@router.get("/oauth/demo/peek/{tid}")
+def demo_peek(tid: str):
+    """手机端打开确认页时读票据。不含身份，只够渲染「登录到这台电脑？」。"""
+    try:
+        return oauth_demo.peek(tid)
+    except oauth.OAuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+
+
+@router.post("/oauth/demo/confirm")
+def demo_confirm(body: DemoConfirmBody, request: Request, response: Response):
+    """手机端确认。
+
+    身份按设备签发：第一次打开确认页时种一个长期 cookie，subject 由它派生。
+    同一台手机再扫一次还是同一个账号——这是 openid 的语义。没有这个约束，
+    每次扫码都会造一个新用户，等于把「建号」做成了无限入口。
+    """
+    subject = oauth_demo.device_subject(request, response)
+    try:
+        oauth_demo.confirm(body.tid, subject, body.nickname)
+    except oauth.OAuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    return {"ok": True}
+
+
+@router.get("/oauth/demo/poll")
+def demo_poll(tid: str, request: Request, response: Response, claim: str = ""):
+    """PC 端轮询。手机确认后这里把票据取走并种会话。
+
+    取走用条件更新 + 领取密钥：两个标签页同时轮询只有一个能拿到会话；
+    而拿着 tid 但不是当初出码的那个浏览器（比如看到了二维码的人），
+    因为给不出 `claim`，也拿不到会话——否则受害者会被登进对方的账号。
+
+    没拿到的那一方会看到 `claimed_elsewhere`，前端提示「已在另一处完成」，
+    而不是两个页面都静默跳走。
+    """
+    try:
+        st = oauth_demo.poll(tid)
+    except oauth.OAuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    if st["status"] != "confirmed":
+        return st
+
+    claimed = oauth_demo.claim(tid, claim)
+    if not claimed:
+        return {"status": "claimed_elsewhere"}
+    try:
+        user, created = _link_identity(
+            "demo",
+            {"subject": claimed["subject"], "nickname": claimed["nickname"],
+             "avatar": claimed["avatar"], "union_id": ""},
+            request)
+    except oauth.OAuthError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+    _set_session(response, user["id"], request)
+    return {
+        "status": "confirmed",
+        "created": created,
+        "user": auth.public_user(user),
+        "redirect": _after_login_target(user, _safe_next(claimed["next_path"])),
+    }
 
 
 # ---------------------------------------------------------------- 验证码
@@ -303,9 +564,25 @@ def change_password(body: PasswordBody, request: Request, response: Response,
     return {"ok": True}
 
 
+def _profile_complete(user: dict) -> bool:
+    """资料是否够「算填过」。
+
+    只卡三项文本：称呼、学校/机构、院系/专业。`role` 不参与判定——它的默认
+    值是 `other`，与用户主动选了「其他」无法区分；前端在资料页强制选择，
+    服务端不拿一个无法证伪的字段当门槛，否则选了「其他」的正常用户会被
+    永远挡在门外。
+    """
+    return all((user.get(k) or "").strip()
+               for k in ("display_name", "institution", "department"))
+
+
 @router.patch("/profile")
 def update_profile(body: ProfileBody, user: dict = Depends(get_current_user)):
-    """昵称与身份可改；身份只影响文案，不影响任何数据权限。"""
+    """昵称、身份与学术资料可改；身份只影响文案，不影响任何数据权限。
+
+    扫码账号的 `onboarded` 由这里翻牌：三项文本补齐即置 1，随后
+    问答 / 上传 / 代码执行才放行（`deps.require_onboarded` 拦 428）。
+    """
     sets, params = [], []
     if body.display_name is not None:
         sets.append("display_name=?")
@@ -316,10 +593,24 @@ def update_profile(body: ProfileBody, user: dict = Depends(get_current_user)):
                                 detail="身份只能是：" + "、".join(auth.ROLES))
         sets.append("role=?")
         params.append(body.role)
+    if body.institution is not None:
+        sets.append("institution=?")
+        params.append(body.institution.strip()[:80])
+    if body.department is not None:
+        sets.append("department=?")
+        params.append(body.department.strip()[:80])
+    if body.research_field is not None:
+        sets.append("research_field=?")
+        params.append(body.research_field.strip()[:120])
     if sets:
         db.execute(f"UPDATE users SET {','.join(sets)} WHERE id=?",
                    (*params, user["id"]))
-    return {"user": auth.public_user(auth.get_user(user["id"]))}
+    fresh = auth.get_user(user["id"]) or user
+    if not bool(fresh.get("onboarded")) and _profile_complete(fresh):
+        db.execute("UPDATE users SET onboarded=? WHERE id=?",
+                   (db.as_bool(True), fresh["id"]))
+        fresh = auth.get_user(fresh["id"]) or fresh
+    return {"user": auth.public_user(fresh)}
 
 
 # ---------------------------------------------------------------- 找回密码

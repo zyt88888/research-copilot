@@ -239,6 +239,14 @@ def public_user(user: dict | None) -> dict | None:
         "phone": user.get("phone"),
         "phone_verified": bool(int(user.get("phone_verified") or 0)),
         "is_guest": bool(int(user.get("is_guest") or 0)),
+        # 扫码登录建出来的账号是 False：前端据此把用户送去 /onboard，
+        # 后端对消耗资源的接口据此返回 428。老账号一律 True。
+        "onboarded": bool(int(user.get("onboarded") if user.get("onboarded")
+                              is not None else 1)),
+        "institution": user.get("institution") or "",
+        "department": user.get("department") or "",
+        "research_field": user.get("research_field") or "",
+        "avatar": user.get("avatar") or "",
         "created_at": user.get("created_at"),
         "last_login_at": user.get("last_login_at"),
         "expires_at": user.get("expires_at") if int(user.get("is_guest") or 0) else None,
@@ -248,8 +256,15 @@ def public_user(user: dict | None) -> dict | None:
 def create_user(account: str, password: str | None, role: str = "other",
                 display_name: str = "", phone: str | None = None,
                 is_guest: bool = False, is_active: bool = True,
-                user_id: str | None = None) -> dict:
-    """建用户行。密码可为 None（游客/系统账号），此时 password_hash 存不可用哨兵。"""
+                user_id: str | None = None, onboarded: bool = True,
+                avatar: str = "", institution: str = "",
+                department: str = "", research_field: str = "") -> dict:
+    """建用户行。密码可为 None（游客/系统账号/扫码账号），此时 password_hash 存不可用哨兵。
+
+    `onboarded=False` 只给扫码登录用：第三方只告诉我们「这个微信是谁」，
+    拿不到学校、院系、身份，所以账号先建出来、会话先种上，但资料页必须补完
+    才能用会消耗资源的接口。邮箱注册默认 True——注册表单本来就收了身份。
+    """
     norm, kind = normalize_account(account)
     if role not in ROLES:
         role = "other"
@@ -258,13 +273,16 @@ def create_user(account: str, password: str | None, role: str = "other",
     expires = iso_after(hours=GUEST_TTL_HOURS) if is_guest else None
     db.execute(
         "INSERT INTO users (id,account,account_type,phone,phone_verified,display_name,"
-        "role,password_hash,is_guest,is_active,created_at,expires_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        "role,password_hash,is_guest,is_active,onboarded,avatar,institution,"
+        "department,research_field,created_at,expires_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (uid, norm, kind, phone or None, db.as_bool(False),
          (display_name or "").strip()[:40] or
          (norm.split("@")[0] if kind == "email" else norm)[:40],
          role, hash_password(password) if password else "!disabled",
-         db.as_bool(is_guest), db.as_bool(is_active), now(), expires))
+         db.as_bool(is_guest), db.as_bool(is_active), db.as_bool(onboarded),
+         (avatar or "")[:500], (institution or "")[:80],
+         (department or "")[:80], (research_field or "")[:120], now(), expires))
     user = get_user(uid)
     return user or {}
 

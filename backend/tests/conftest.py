@@ -77,7 +77,8 @@ _ensure_pg_test_db()
 
 _PG_TABLES = ("sessions", "verification_codes", "login_attempts", "users",
               "jobs", "translations", "refs", "chunks", "papers", "runs",
-              "graph_cache", "arxiv_tracks", "feedback", "track_runs", "scheduler_lease")
+              "graph_cache", "arxiv_tracks", "feedback", "track_runs",
+              "scheduler_lease", "rate_events", "oauth_tickets", "oauth_identities")
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -91,6 +92,29 @@ def _pg_schema_once():
     db.init_db()
     yield
     db.close_pool()
+
+
+@pytest.fixture(autouse=True)
+def _clean_rate_and_oauth():
+    """每个测试前清掉限流计数与扫码票据。
+
+    `rate_events` 按 IP + 时间窗计数，而 SQLite 模式的库文件是**跨 run 复用**的
+    （固定落在 %TEMP%/research_copilot_test_data/app.db）。不清它，同一个小时里
+    跑第二遍 pytest 就会撞上上一遍留下的游客配额——症状是几条跟限流毫无关系的
+    用例突然 429，而且"单跑绿、连跑红"，排查时最容易被误判成业务回归。
+
+    扫码票据同理：票据按 id 一次性消费，残留行会让「同一张票只能确认一次」
+    这类断言失去意义。
+    """
+    from app import db
+    # 老库可能还没建这些表（首次运行时 init_db 由各测试文件自己触发），
+    # 缺表就跳过——此时也没有残留可清。
+    for table in ("rate_events", "oauth_tickets", "oauth_identities"):
+        try:
+            db.execute(f"DELETE FROM {table}", ())
+        except Exception:
+            pass
+    yield
 
 
 @pytest.fixture(autouse=True)
