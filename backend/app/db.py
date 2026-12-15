@@ -678,6 +678,19 @@ def init_db() -> None:
                 "ALTER TABLE users ADD COLUMN research_field TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE oauth_tickets ADD COLUMN claim_secret TEXT NOT NULL DEFAULT ''",
+                # 任务表从「上传专用」扩成通用队列时换了列：老库只有 message，
+                # 新代码读写 error_message / attempts / heartbeat_at。CREATE TABLE
+                # IF NOT EXISTS 不会给老表补列，启动时的 recover_lost() 第一件事
+                # 就是查 heartbeat_at——不补就 UndefinedColumn 崩溃循环。
+                "ALTER TABLE jobs ADD COLUMN type TEXT NOT NULL DEFAULT 'upload'",
+                "ALTER TABLE jobs ADD COLUMN payload TEXT NOT NULL DEFAULT '{}'",
+                "ALTER TABLE jobs ADD COLUMN error_code TEXT",
+                "ALTER TABLE jobs ADD COLUMN error_message TEXT",
+                "ALTER TABLE jobs ADD COLUMN worker_id TEXT",
+                "ALTER TABLE jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE jobs ADD COLUMN started_at TEXT",
+                "ALTER TABLE jobs ADD COLUMN heartbeat_at TEXT",
+                "ALTER TABLE jobs ADD COLUMN finished_at TEXT",
                 # 阶段 B：所有业务表加归属。默认 '' 是刻意的 fail-closed——
                 # 老库里的存量行在 migrate_add_users.py 跑之前不属于任何人，
                 # 任何带 user_id 过滤的查询都看不到它们，不会有数据外泄。
@@ -785,6 +798,17 @@ def _init_pg_schema(pool) -> None:
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS research_field TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE oauth_tickets ADD COLUMN IF NOT EXISTS claim_secret TEXT NOT NULL DEFAULT ''",
+            # 任务表通用队列化的新列：老库只有 message；recover_lost() 启动即查
+            # heartbeat_at / attempts，缺列会让容器在健康检查前崩溃循环。
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS type TEXT NOT NULL DEFAULT 'upload'",
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS payload JSONB DEFAULT '{}'::jsonb",
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_code TEXT",
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_message TEXT",
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS worker_id TEXT",
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS started_at TEXT",
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS heartbeat_at TEXT",
+            "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS finished_at TEXT",
             # 阶段 B：老库补归属列。新库的 CREATE TABLE 已带 REFERENCES，
             # 这里刻意不带外键约束——给存量行加 FK 要求被引用的 users 行已存在，
             # 而存量归属要等 migrate_add_users.py 才确定。级联清理由应用层负责
