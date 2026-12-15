@@ -58,38 +58,19 @@
 > `AbortController`），目前**没有单元测试**覆盖——项目没有引入 jest/vitest，
 > 这条分支是在真机上靠「webkit 里能不能收到进度」人工确认的，属于遗留缺口。
 
-跑法：
+跑法（先安装 `backend/requirements.txt` 中的 Python 依赖）：
 
 ```bash
 cd web
-npm i -D @playwright/test
+npm ci
 npx playwright install chromium firefox webkit
-npx playwright test                 # 24 条，热启动 40 秒左右；冷启动大头是 next dev 首屏编译
-npx playwright test --project=webkit --grep 375   # 只验窄屏
+npm run test:compat
+npm run test:compat -- --project=webkit --grep 375
 ```
 
-四个项目定义在 `playwright.config.ts`：`chromium` / `firefox` / `webkit` 三个桌面内核，
-外加 `mobile-375`（`devices["iPhone SE"]` 的 webkit 内核 + 强制 375×812 视口）。
-`webServer` 同时拉起后端（:8000）与 `next dev`（:3100），所以单跑 `npx playwright test`
-不需要人工先起服务。
+默认覆盖 Chromium、Firefox、桌面 WebKit、iPhone 窄屏模拟和 Android Pixel 7 模拟。若本机已安装 Microsoft Edge，可设 `PW_EDGE=1` 追加实装 Edge 测试。默认测试端口为 `3100` 和 `18083`，后端端口可用 `PW_BACKEND_PORT` 调整；如需指定已安装后端依赖的解释器，设置 `PYTHON`。
 
-两个环境相关的坑已写进配置/脚本，改之前先看注释：
-
-- `outputDir` 走 `PW_OUTPUT_DIR`。默认 `test-results/` 会在下次运行前被整目录删除，
-  上万个 trace/截图文件时这一步又慢又容易撞上批量删除限制；CI 里指到按时间戳新建的目录。
-- **别让 Playwright 自己管服务**。它默认通过 `webServer` 拉起后端和 `next dev`，
-  但在这台机器上收尾时会一直等这两个进程退出：用例 38 秒跑完，进程不退，整套测试
-  就挂在汇总之前（实测多挂 7 分钟到数小时）。`gracefulShutdown` 和 `stdout: "ignore"`
-  都治不了。用 `scripts\uitest.ps1`：脚本先起服务并等健康检查，Playwright 检测到
-  已就绪就不再接管（`reuseExistingServer`），跑完按进程树强杀。
-
-```powershell
-# 一键：起服务 → 跑 24 条 → 收服务（推荐）
-powershell -ExecutionPolicy Bypass -File scripts\uitest.ps1
-powershell -ExecutionPolicy Bypass -File scripts\uitest.ps1 -Project webkit -Grep 375
-```
-
-服务已手动起好时，`npx playwright test` 也能直接用（它检测到 3100/8000 已在监听就不接管）。
+推荐使用 `npm run test:compat`，特别是在 Windows 上。它会启动并回收独立前后端服务、检查端口释放、保留测试退出码，每轮的 SQLite、日志和产物都在 `data/pw/compat-*`，不会复用演示库。直接运行 `npx playwright test` 可能在 Windows 上卡在服务收尾。
 
 ### 这套冒烟测不到什么
 

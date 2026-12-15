@@ -18,8 +18,8 @@ import path from "node:path";
 const WEB_DIR = path.resolve(__dirname, "..");
 const REPO_DIR = path.resolve(WEB_DIR, "..");
 const BACKEND_DIR = path.join(REPO_DIR, "backend");
-const DATA_DIR = path.join(REPO_DIR, "data", "e2e");
-const STATE = path.join(__dirname, ".auth", "user.json");
+const DATA_DIR = process.env.PW_DATA_DIR || path.join(REPO_DIR, "data", "e2e");
+const STATE = process.env.PW_AUTH_STATE || path.join(__dirname, ".auth", "user.json");
 
 const ACCOUNT = "e2e@test.local";
 const PASSWORD = "abc12345";

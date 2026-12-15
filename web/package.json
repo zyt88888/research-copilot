@@ -8,7 +8,7 @@
     "start": "next start -p 3000",
     "export": "next build",
     "typecheck": "tsc --noEmit",
-    "test:compat": "playwright test",
+    "test:compat": "node scripts/run-compat.mjs",
     "verify:reset": "node scripts/verify_reset_ui.mjs",
     "verify:adopt": "node scripts/verify_guest_adopt.mjs",
     "perf:login": "node scripts/measure_login_perf.mjs"

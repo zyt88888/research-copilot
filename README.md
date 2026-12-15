@@ -535,12 +535,11 @@ python tests/load/run_load.py --mode new --users 50 --duration 300 --port 8010
 python tests/load/run_load.py --report                # 出 data/reports/report_*.md
 python tests/load/retrieval_equiv.py                  # 检索质量等价性
 cd ../web
-npx tsc --noEmit
-powershell -ExecutionPolicy Bypass -File ../scripts/uitest.ps1   # 起服务→37 条→收服务
+npm run typecheck
+npm run test:compat                                   # 独立启动测试服务、运行并收尾
 ```
 
-Windows 上 `npx playwright test` 直接跑会卡在收尾（Playwright 等它自己拉起的服务退出），所以用 `scripts/uitest.ps1`：脚本起服务、Playwright 复用、跑完强杀进程树。
-本机若同时装了多个 Python，用 `-Python <解释器路径>` 指定装了 `argon2` 的那个——脚本会把同一个解释器传给登录夹具里的迁移步骤，否则会出现「服务用 3.13 起、夹具用 3.10 调脚本」这种半通不通的状态。
+Windows 上请使用 `npm run test:compat`，不要直接让 Playwright 自行启动和关闭测试服务。每轮的隔离数据库、日志和失败产物位于 `data/pw/`，不会使用演示库。若默认 Python 未安装后端依赖，在 PowerShell 先设置 `$env:PYTHON = "解释器的完整路径"`。测试项目和真机验收范围见 [浏览器兼容说明](docs/browser-support.md)。
 
 ### 账号体系后的压测复测（6.9 的结论对新架构不再成立，重跑）
 

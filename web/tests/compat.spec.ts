@@ -115,3 +115,29 @@ test("流式订阅的前置能力齐全，且视口单位有非零高度", async
   expect(probe.abort).toBe(true);
   expect(probe.topbarHeight).toBeGreaterThan(0);
 });
+
+test("没有 ResizeObserver 时图谱仍可显示，并随窗口调整", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "ResizeObserver", { configurable: true, value: undefined });
+  });
+  await page.route("**/api/graph", route => route.fulfill({ json: {
+    nodes: [{ id: "compat-paper", title: "兼容测试论文", pagerank: 1, in_degree: 0, role: "normal", size: 10 }],
+    links: [],
+  } }));
+  await page.route("**/api/future", route => route.fulfill({ status: 503, json: { detail: "暂不可用" } }));
+  await page.setViewportSize({ width: 820, height: 820 });
+  await page.goto("/graph");
+  const svg = page.locator(".graph-scroll > svg");
+  const measured = () => svg.evaluate(el => {
+    const width = Math.max(320, Math.round(el.parentElement!.getBoundingClientRect().width));
+    return { width, viewWidth: Number(el.getAttribute("viewBox")!.split(" ")[2]) };
+  });
+  await expect(svg).toBeVisible();
+  await expect.poll(async () => { const { width, viewWidth } = await measured(); return Math.abs(viewWidth - width); }).toBeLessThanOrEqual(2);
+  const initial = (await measured()).viewWidth;
+  await page.setViewportSize({ width: 480, height: 740 });
+  await expect.poll(async () => { const { width, viewWidth } = await measured(); return viewWidth < initial && Math.abs(viewWidth - width) <= 2; }).toBe(true);
+  expect(errors).toEqual([]);
+});

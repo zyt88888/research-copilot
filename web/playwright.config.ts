@@ -20,21 +20,14 @@ for (const k of ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_
 }
 
 /** 登录态文件，由 tests/auth.setup.ts 写入，各 project 复用。 */
-const AUTH_STATE = path.resolve(__dirname, "tests/.auth/user.json");
+const AUTH_STATE = process.env.PW_AUTH_STATE || path.resolve(__dirname, "tests/.auth/user.json");
 /** 测试专用数据目录：不碰演示库 data/app.db。 */
-const E2E_DATA_DIR = path.resolve(__dirname, "../data/e2e");
+const E2E_DATA_DIR = process.env.PW_DATA_DIR || path.resolve(__dirname, "../data/e2e");
 const BACKEND_PORT = process.env.PW_BACKEND_PORT || "8000";
 const PYTHON = process.env.PYTHON || "python";
 
-/**
- * 浏览器兼容冒烟：四个 project 覆盖三内核 + 375px 窄屏。
- *
- * 用 `next dev` 而不是 `next build && next start`：冒烟要能在 CI 里 2 分钟内跑完，
- * 生产构建是另一条流水线（`npm run build`）的事。dev 模式下 React 的 hydration
- * 行为与生产一致，兼容性问题（白屏、事件不响应、CSS 单位失效）都能暴露。
- *
- * 375×812 用 webkit 而不是 chromium：移动端验收主要针对 iOS Safari，
- * 用 iPhone 内核 + 精确视口才测得出 `100vh` 被地址栏压住、`gap` 失效这类问题。
+/** 浏览器冒烟：默认覆盖三内核，另加 iOS/Android 视口模拟；品牌浏览器按需启用。
+ * WebKit 移动模拟不能替代 iPhone 真机，不能复现真实 Safari 地址栏和系统交互。
  */
 export default defineConfig({
   testDir: "./tests",
@@ -85,11 +78,21 @@ export default defineConfig({
       },
       dependencies: ["setup"],
     },
+    {
+      name: "android-chrome",
+      use: { ...devices["Pixel 7"], storageState: AUTH_STATE },
+      dependencies: ["setup"],
+    },
+    ...(process.env.PW_EDGE === "1" ? [{
+      name: "edge",
+      use: { ...devices["Desktop Edge"], channel: "msedge", storageState: AUTH_STATE },
+      dependencies: ["setup"],
+    }] : []),
   ],
   // 冒烟的断言不只看「前端能渲染」，还要「列表非空」——首页的论文来自
   // :8000 的后端。所以这里把后端一起拉起来，否则 `npx playwright test`
   // 单跑必然卡在「论文列表非空」上，得靠人工先起服务，CI 里也不可复现。
-  webServer: [
+  webServer: process.env.PW_EXTERNAL_SERVERS === "1" ? undefined : [
     {
       command: "npm run dev -- -p 3100",
       env: { BACKEND_INTERNAL: `http://127.0.0.1:${BACKEND_PORT}` },
@@ -101,11 +104,8 @@ export default defineConfig({
       url: "http://127.0.0.1:3100/login",
       reuseExistingServer: !process.env.CI,
       timeout: 180_000,
-      // Windows 上收尾会卡死的真正原因不是「进程不肯退」，而是 Playwright 默认
-      // 用 pipe 接 webServer 的 stdout：`npm run dev` 会再拉一个 node 子进程，
-      // 子进程继承了同一个管道，用例早跑完了、管道却永远等不到 EOF，整套测试
-      // 就会挂在「6 passed」之后不动（实测多挂 7 分钟到 3.8 小时）。
-      // gracefulShutdown 只治「进程不退」，治不了这个，所以直接不读管道。
+      // On Windows this timeout does not apply. The npm test:compat runner
+      // manages its own servers instead of using Playwright's webServer teardown.
       stdout: "ignore",
       stderr: "ignore",
       gracefulShutdown: { signal: "SIGTERM", timeout: 500 },

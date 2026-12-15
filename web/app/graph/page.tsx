@@ -42,14 +42,20 @@ export default function GraphPage() {
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => {
+    const measure = () => {
       const r = el.getBoundingClientRect();
       setBox(prev => (Math.abs(prev.w - r.width) < 2 && Math.abs(prev.h - r.height) < 2)
         ? prev : { w: r.width, h: r.height });
-    });
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [nodes.length]);
+  }, [loading, nodes.length]);
   const VW = Math.max(320, Math.round(box.w) || W);
   const VH = Math.max(240, Math.round(box.h) || H);
 
@@ -68,7 +74,9 @@ export default function GraphPage() {
     }
     // 前沿 Idea 计算较慢，独立加载，不阻塞图谱主体
     fetch(`${apiBase()}/api/future`)
-      .then(r => r.json()).then(setFuture).catch(() => setFuture(null));
+      .then(r => r.ok ? r.json() : null)
+      .then(data => setFuture(Array.isArray(data?.items) ? data : null))
+      .catch(() => setFuture(null));
   }
 
   useEffect(() => { load(); }, []);

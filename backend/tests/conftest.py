@@ -14,8 +14,19 @@ from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
-_TMP = Path(tempfile.gettempdir()) / "research_copilot_test_data"
-_TMP.mkdir(parents=True, exist_ok=True)
+# 每次运行使用独立的项目内目录。保留产物供排查，不在测试期间批量删除。
+_RUN_PARENT = Path(__file__).resolve().parents[1] / ".pytest_cache" / "runs"
+_RUN_PARENT.mkdir(parents=True, exist_ok=True)
+_RUN = Path(tempfile.mkdtemp(prefix="run-", dir=_RUN_PARENT))
+_TMP = _RUN / "app"
+_TMP.mkdir()
+
+
+@pytest.fixture
+def tmp_path() -> Path:
+    """独立用例目录，不创建或重写 pytest 的 `…current` 快捷链接。"""
+    return Path(tempfile.mkdtemp(prefix="case-", dir=_RUN))
+
 
 os.environ["DATA_DIR"] = str(_TMP)
 os.environ["DB_PATH"] = str(_TMP / "app.db")
@@ -98,10 +109,8 @@ def _pg_schema_once():
 def _clean_rate_and_oauth():
     """每个测试前清掉限流计数与扫码票据。
 
-    `rate_events` 按 IP + 时间窗计数，而 SQLite 模式的库文件是**跨 run 复用**的
-    （固定落在 %TEMP%/research_copilot_test_data/app.db）。不清它，同一个小时里
-    跑第二遍 pytest 就会撞上上一遍留下的游客配额——症状是几条跟限流毫无关系的
-    用例突然 429，而且"单跑绿、连跑红"，排查时最容易被误判成业务回归。
+    同一轮中有些用例共享默认 SQLite 测试库。不清限流计数，同一个小时内的
+    后续用例可能撞上前面留下的游客配额，意外得到 429。
 
     扫码票据同理：票据按 id 一次性消费，残留行会让「同一张票只能确认一次」
     这类断言失去意义。
