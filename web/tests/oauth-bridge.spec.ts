@@ -56,7 +56,7 @@ async function loadBridgeInIframe(page: Page, next: string) {
 }
 
 test("中转页在 iframe 里会让顶层窗口整页跳转", async ({ page }) => {
-  await page.goto("/login");
+  await page.goto("/login?mode=scan");
   // 扫码面板挂载后才有父窗口的 message 监听
   await expect(page.locator(".scan-tabs")).toBeVisible();
 
@@ -89,7 +89,7 @@ test("中转页不会把用户送到站外", async ({ page, baseURL }) => {
 });
 
 test("父窗口只认自己的消息类型，别的 postMessage 不该触发跳转", async ({ page }) => {
-  await page.goto("/login");
+  await page.goto("/login?mode=scan");
   await expect(page.locator(".scan-tabs")).toBeVisible();
   await page.evaluate(() => {
     // 站内其它功能也可能 postMessage，不能被当成跳转指令

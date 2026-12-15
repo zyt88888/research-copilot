@@ -1,6 +1,8 @@
 /** @type {import('next').NextConfig} */
 module.exports = {
   reactStrictMode: true,
+  // Allow a local test server to use its own build artifacts.
+  distDir: process.env.NEXT_DIST_DIR || ".next",
   // 目标浏览器写在 package.json 的 `browserslist` 字段里：Next 只从那里读，
   // 写在 next.config.js 会被 schema 校验拒绝（曾出现 invalid-next-config 警告，
   // 等于兼容下限根本没生效）。版本下限与 docs/浏览器兼容清单.md 一致，

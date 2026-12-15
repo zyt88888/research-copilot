@@ -34,7 +34,6 @@ PUBLIC = {
     "POST /api/auth/register",
     "POST /api/auth/login",
     "POST /api/auth/guest",         # 游客入口
-    "POST /api/auth/verify/send",
     "POST /api/auth/reset/send",
     "POST /api/auth/reset",
     "POST /api/auth/logout",        # 用 optional_user：没登录也允许（幂等登出）
@@ -407,70 +406,67 @@ def test_graph_and_future_scoped_to_user(seed):
 
 
 # ---------------------------------------------------------------- 4.11 8-9
-def test_duplicate_register_returns_409(adb, captured_codes):
-    """第 8 条：同一账号并发注册 2 次，第二次 409。"""
+def test_phone_register_and_login_without_verification(adb, captured_codes):
     client = TestClient(app)
-    account = "race@test.local"
-    assert client.post("/api/auth/verify/send",
-                       json={"account": account, "purpose": "register"}).status_code == 200
-    code = captured_codes[account]
+    account = "13800001001"
+    payload = {"account": account, "password": "abc12345"}
+    created = client.post("/api/auth/register", json=payload)
+    assert created.status_code == 200, created.text
+    user = created.json()["user"]
+    assert user["account"] == account
+    assert user["account_type"] == "phone"
+    assert not user["phone_verified"]
+    assert "password_hash" not in user
+    assert not captured_codes
+    assert not db.query("SELECT 1 FROM verification_codes WHERE account=?", (account,))
+    assert client.get("/api/auth/me").json()["user"]["id"] == user["id"]
+    assert client.post("/api/auth/logout").status_code == 200
+    assert client.get("/api/auth/me").status_code == 401
+    failed = client.post("/api/auth/login", json={**payload, "password": "wrongpass1"})
+    assert failed.status_code == 401
+    signed_in = client.post("/api/auth/login", json=payload)
+    assert signed_in.status_code == 200, signed_in.text
+    assert signed_in.json()["user"]["id"] == user["id"]
 
-    first = client.post("/api/auth/register",
-                        json={"account": account, "code": code,
-                              "password": "abc12345", "role": "student"})
+
+def test_duplicate_phone_cannot_replace_the_password(adb):
+    client = TestClient(app)
+    payload = {"account": "13800001002", "password": "abc12345"}
+    first = client.post("/api/auth/register", json=payload)
     assert first.status_code == 200, first.text
+    replacement = {**payload, "password": "otherpass1"}
+    outsider = TestClient(app)
+    assert outsider.post("/api/auth/register", json=replacement).status_code == 409
+    assert outsider.get("/api/auth/me").status_code == 401
+    assert outsider.post("/api/auth/login", json=replacement).status_code == 401
+    assert outsider.post("/api/auth/login", json=payload).status_code == 200
 
-    second = TestClient(app).post("/api/auth/register",
-                                  json={"account": account, "code": code,
-                                        "password": "abc12345", "role": "student"})
-    assert second.status_code == 409
-    assert "已注册" in second.json()["detail"]
+
+@pytest.mark.parametrize("account,password", [
+    ("fresh@test.local", "abc12345"),
+    ("12345678901", "abc12345"),
+    ("13800001003", "12345678"),
+])
+def test_register_rejects_invalid_credentials(adb, account, password):
+    response = TestClient(app).post("/api/auth/register", json={
+        "account": account, "password": password,
+    })
+    assert response.status_code == 400, response.text
+    assert not db.query("SELECT 1 FROM users WHERE account=?", (account,))
 
 
-def test_register_reports_409_when_code_was_taken_by_the_winner(adb, monkeypatch):
-    """并发注册的输家：码被抢走，但账号已被对方建出来 → 应当报 409 而不是「码已使用」。
-
-    真并发下这个顺序不稳定（输家的 consume 可能早于赢家提交账号），所以这里
-    直接把「consume 时账号已经存在」这个状态构造出来，锁住分支语义：对调用方
-    来说真正的原因是「这个邮箱已经注册过了」，报「验证码已使用」会让他再去
-    要一条新码，白绕一圈还卡在同一个 409 上。
-    """
-    from app.api import auth as auth_api
-    from app.services import verify as verify_mod
-
+def test_phone_registration_does_not_adopt_an_existing_accounts_contact_number(adb):
+    phone = "13800001004"
+    legacy = auth.create_user("legacy@test.local", "legacy42!", phone=phone)
     client = TestClient(app)
-    account = "stolen@test.local"
-
-    def steal_then_fail(acct, purpose, code):
-        # 模拟对手请求：在毫秒之前把账号建好、并把同一个码消费掉。
-        # 前置查重跑的时候账号还不存在，所以必然走到 consume 这一支。
-        auth.create_user(acct, "abc12345")
-        raise verify_mod.VerifyError("验证码已使用，请重新获取", 400, "CODE_USED")
-
-    monkeypatch.setattr(auth_api.verify, "consume", steal_then_fail)
-    r = client.post("/api/auth/register",
-                    json={"account": account, "code": "123456",
-                          "password": "abc12345", "role": "student"})
-    assert r.status_code == 409, r.text
-    assert "已注册" in r.json()["detail"]
-
-
-def test_register_keeps_code_used_error_when_account_absent(adb, monkeypatch):
-    """同一个分支的另一半：账号确实还不存在时，不能把「码已使用」改写成 409。"""
-    from app.api import auth as auth_api
-    from app.services import verify as verify_mod
-
-    client = TestClient(app)
-
-    def fail(acct, purpose, code):
-        raise verify_mod.VerifyError("验证码已使用，请重新获取", 400, "CODE_USED")
-
-    monkeypatch.setattr(auth_api.verify, "consume", fail)
-    r = client.post("/api/auth/register",
-                    json={"account": "fresh@test.local", "code": "123456",
-                          "password": "abc12345", "role": "student"})
-    assert r.status_code == 400, r.text
-    assert "已使用" in r.json()["detail"]
+    registered = client.post("/api/auth/register", json={"account": phone, "password": "abc12345"})
+    assert registered.status_code == 200, registered.text
+    assert registered.json()["user"]["id"] != legacy["id"]
+    signed_in = client.post("/api/auth/login", json={
+        "account": "legacy@test.local", "password": "legacy42!",
+    })
+    assert signed_in.status_code == 200, signed_in.text
+    assert signed_in.json()["user"]["id"] == legacy["id"]
 
 
 def test_six_failed_logins_lock_the_account(adb):

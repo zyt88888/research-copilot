@@ -23,6 +23,8 @@ for (const k of ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_
 const AUTH_STATE = path.resolve(__dirname, "tests/.auth/user.json");
 /** 测试专用数据目录：不碰演示库 data/app.db。 */
 const E2E_DATA_DIR = path.resolve(__dirname, "../data/e2e");
+const BACKEND_PORT = process.env.PW_BACKEND_PORT || "8000";
+const PYTHON = process.env.PYTHON || "python";
 
 /**
  * 浏览器兼容冒烟：四个 project 覆盖三内核 + 375px 窄屏。
@@ -90,6 +92,7 @@ export default defineConfig({
   webServer: [
     {
       command: "npm run dev -- -p 3100",
+      env: { BACKEND_INTERNAL: `http://127.0.0.1:${BACKEND_PORT}` },
       // 探活打 /login 而不是 /：阶段 C 加了路由守卫后，未登录访问 / 会 307 到
       // /login?next=…，探活请求跟着跳一次偶发会把 Location 里的绝对地址当成
       // 相对路径，变成 /login?next=/127.0.0.1:3100/login… 的自我循环，
@@ -108,9 +111,9 @@ export default defineConfig({
       gracefulShutdown: { signal: "SIGTERM", timeout: 500 },
     },
     {
-      command: "python -m uvicorn app.main:app --host 127.0.0.1 --port 8000",
+      command: `"${PYTHON}" -m uvicorn app.main:app --host 127.0.0.1 --port ${BACKEND_PORT}`,
       cwd: path.resolve(__dirname, "../backend"),
-      url: "http://127.0.0.1:8000/api/health",
+      url: `http://127.0.0.1:${BACKEND_PORT}/api/health`,
       reuseExistingServer: !process.env.CI,
       timeout: 120_000,
       stdout: "ignore",

@@ -4,13 +4,15 @@
 - 密码只以 argon2id 哈希落库，任何响应都不回传 hash；
 - 会话值只放 httpOnly cookie，DB 只存 sha256(token)；
 - 登录失败提示统一为「账号或密码错误」，不区分账号不存在（防撞库探测）；
-- 验证码发送与校验全走 services/verify.py，手机通道未配置时明确 400。
+- 新账号以手机号为登录名，不发验证码，不把号码标记为已验证；
+- 旧邮箱账号保留密码登录和原有的邮箱重置接口。
 """
 from __future__ import annotations
 
 import hashlib
 import logging
 import secrets
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -36,16 +38,11 @@ LOCK_MINUTES = 15
 
 class SendBody(BaseModel):
     account: str
-    purpose: str = "register"
 
 
 class RegisterBody(BaseModel):
     account: str
-    code: str
     password: str
-    role: str = "other"
-    display_name: str = ""
-    phone: str | None = None
 
 
 class LoginBody(BaseModel):
@@ -143,12 +140,7 @@ def get_channels():
     return out
 
 
-# 这里曾有 `GET /api/auth/check-account`，注册前查重、免鉴权、无限流。
-# 它是本项目最矛盾的一处：登录接口专门用「账号不存在也走一遍 argon2」防枚举
-# （见 login()），而它把同一个事实用一个 GET 直接送出去——实测
-# `victim@example.com → available:false`、随便编一个 → `available:true`。
-# 现在删除：已注册的邮箱在 `verify/send` 阶段会收到一封「该邮箱已注册」的
-# 提示信（mailer.send_notice），只有邮箱主人看得到，攻击者拿不到任何信息。
+# 不提供公开账号查重；手机号重复只能在受限流的注册提交时处理。
 
 
 @router.get("/me")
@@ -475,65 +467,33 @@ def demo_poll(tid: str, request: Request, response: Response, claim: str = ""):
     }
 
 
-# ---------------------------------------------------------------- 验证码
-@router.post("/verify/send")
-async def send_code(body: SendBody, request: Request):
-    """发送验证码。
-
-    `run_in_threadpool`：SMTP 是阻塞 IO，直接在这里跑会把事件循环卡住
-    SMTP_TIMEOUT 秒，期间所有请求（包括别人在等的问答流式响应）一起停摆。
-    """
-    account, _ = auth.normalize_account(body.account)
-    # 注册场景下「账号已存在」不发信，对外仍是 200（避免被用来探测注册状态）
-    policy = {"register": "new", "reset": "existing"}.get(body.purpose, "any")
-    try:
-        return await run_in_threadpool(verify.issue, account, body.purpose,
-                                       client_ip(request), policy)
-    except verify.VerifyError as exc:
-        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
-
-
 # ---------------------------------------------------------------- 注册 / 登录
 @router.post("/register")
 def register(body: RegisterBody, request: Request, response: Response,
              viewer: dict | None = Depends(optional_user)):
-    """注册。带游客会话时，新账号直接「接管」游客的数据（4.7 加分项）。
-
-    `viewer` 用 `optional_user` 而不是 `get_current_user`：正常注册是匿名的，
-    只有「游客 → 注册」这条路径上才有会话。迁移失败不回滚注册——用户已经等过
-    验证码，不该因为搬目录失败而白等；业务行在同一个事务里，失败就一行都没动。
-    """
-    account, _ = auth.normalize_account(body.account)
+    """手机号密码注册。游客会话上的数据仍由新账号接管。"""
+    account = auth.mobile_account(body.account)
+    if not account:
+        raise HTTPException(status_code=400, detail="请输入有效的 11 位手机号")
     ok, reason = auth.validate_password(body.password)
     if not ok:
         raise HTTPException(status_code=400, detail=reason)
-    if body.role not in auth.ROLES:
-        raise HTTPException(status_code=400,
-                            detail="身份只能是：" + "、".join(auth.ROLES))
-    # 先消费验证码，再判断账号是否存在。顺序不能反：先判存在的话，
-    # 「这个邮箱注册过没有」就成了一个不需要验证码就能问出来的事实，
-    # 等于把刚删掉的 check-account 换个位置又装回来。
+    ok, retry = ratelimit.hit(f"register:{client_ip(request)}", 20, 3600)
+    if not ok:
+        raise HTTPException(status_code=429, detail=f"注册尝试过多，请 {retry} 秒后再试",
+                            headers={"Retry-After": str(retry)})
+
     try:
-        verify.consume(account, "register", body.code)
-    except verify.VerifyError as exc:
-        # 并发注册时同一个码只会被一个请求消费掉，另一个会拿到「已使用」。
-        # 但对方此刻可能已经把账号建出来了——对调用方来说真因是「已注册」，
-        # 报「验证码已使用」会让人以为码过期、再去要一条新码，白绕一圈。
-        #
-        # 只有 CODE_USED 才做这个翻译：如果对「没有验证码」「验证码错误」也
-        # 返回 409，等于把「这个邮箱注册过没有」变成一个不需要验证码就能问出
-        # 来的事实——正是刚删掉的 check-account。
-        if getattr(exc, "code", "") == "CODE_USED" and \
-                db.query("SELECT 1 FROM users WHERE account=?", (account,)):
+        user = auth.create_user(account, body.password, phone=account,
+                                display_name=f"用户{account[-4:]}")
+    except Exception as exc:
+        # 库上的唯一约束兜住并发注册；无关数据库错误不冒充重复注册。
+        duplicate = (getattr(exc, "sqlstate", None) == "23505" or
+                     (isinstance(exc, sqlite3.IntegrityError) and
+                      "UNIQUE constraint failed: users.account" in str(exc)))
+        if duplicate:
             raise HTTPException(status_code=409,
-                                detail="该账号已注册，请直接登录") from exc
-        raise HTTPException(status_code=exc.status, detail=exc.message) from exc
-    try:
-        user = auth.create_user(account, body.password, role=body.role,
-                                display_name=body.display_name, phone=body.phone)
-    except Exception as exc:  # 并发注册由唯一约束兜底
-        if "unique" in str(exc).lower() or "duplicate" in str(exc).lower():
-            raise HTTPException(status_code=409, detail="该账号已注册，请直接登录") from exc
+                                detail="无法注册，请确认号码或尝试登录") from exc
         raise
     # 游客 → 注册：把这批数据整体挂到新账号，然后删掉游客行
     adopted = None
@@ -744,10 +704,18 @@ def update_profile(body: ProfileBody, user: dict = Depends(get_current_user)):
     return {"user": auth.public_user(fresh)}
 
 
-# ---------------------------------------------------------------- 找回密码
+# ---------------------------------------------------------------- 旧邮箱账号找回密码
+# 新注册的手机号未经归属验证，不能用于重置凭据。
+def _legacy_reset_account(raw: str) -> str:
+    account, kind = auth.normalize_account(raw)
+    if kind != "email" or "@" not in account:
+        raise HTTPException(status_code=400, detail="手机号账号不支持验证码找回密码")
+    return account
+
+
 @router.post("/reset/send")
 async def reset_send(body: SendBody, request: Request):
-    account, _ = auth.normalize_account(body.account)
+    account = _legacy_reset_account(body.account)
     try:
         return await run_in_threadpool(verify.issue, account, "reset",
                                        client_ip(request), "existing")
@@ -757,7 +725,7 @@ async def reset_send(body: SendBody, request: Request):
 
 @router.post("/reset")
 def reset(body: ResetBody):
-    account, _ = auth.normalize_account(body.account)
+    account = _legacy_reset_account(body.account)
     ok, reason = auth.validate_password(body.new_password)
     if not ok:
         raise HTTPException(status_code=400, detail=reason)

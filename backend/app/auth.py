@@ -118,14 +118,17 @@ def needs_rehash(stored: str) -> bool:
 # ---------------------------------------------------------------- 账号归一化
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 _PHONE_RE = re.compile(r"^\+?\d{6,20}$")
+_MOBILE_RE = re.compile(r"1[3-9][0-9]{9}")
+
+
+def mobile_account(raw: str) -> str | None:
+    """新注册仅接受中国大陆 11 位手机号；只校验格式，不验证归属。"""
+    value = raw.strip()
+    return value if _MOBILE_RE.fullmatch(value) else None
 
 
 def normalize_account(raw: str) -> tuple[str, str]:
-    """返回 (归一化账号, 类型)。邮箱转小写；手机号只留数字与前导 +。
-
-    当前阶段注册只接受邮箱（提示词 4.1 的账号模型），手机号归一化保留下来，
-    等短信资质开通后只需放开 account_type 校验，表结构不用改。
-    """
+    """归一化既有账号：邮箱转小写，电话号码去除分隔符。"""
     s = (raw or "").strip()
     if "@" in s:
         return s.lower(), "email"
@@ -288,7 +291,7 @@ def create_user(account: str, password: str | None, role: str = "other",
 
     `onboarded=False` 只给扫码登录用：第三方只告诉我们「这个微信是谁」，
     拿不到学校、院系、身份，所以账号先建出来、会话先种上，但资料页必须补完
-    才能用会消耗资源的接口。邮箱注册默认 True——注册表单本来就收了身份。
+    才能用会消耗资源的接口。手机号密码注册默认 True。
     """
     norm, kind = normalize_account(account)
     if role not in ROLES:

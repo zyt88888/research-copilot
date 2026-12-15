@@ -49,7 +49,7 @@ EVIL = {"Origin": "https://evil.example.com"}
 @pytest.mark.parametrize("path,payload", [
     ("/api/auth/guest", {}),
     ("/api/auth/login", {"account": "a@b.com", "password": "Abcd1234!"}),
-    ("/api/auth/verify/send", {"account": "a@b.com", "purpose": "register"}),
+    ("/api/auth/register", {"account": "13800001009", "password": "Abcd1234!"}),
     ("/api/auth/reset/send", {"account": "a@b.com"}),
 ])
 def test_cross_site_writes_are_rejected(path, payload):
@@ -98,16 +98,30 @@ def test_check_account_endpoint_is_gone():
     assert r.status_code == 404, "check-account 还在，账号枚举口子没关"
 
 
-def test_register_does_not_reveal_existence_before_code():
-    """注册接口不能「先判存在再验码」——否则又变回一个枚举口。"""
+def test_phone_registration_does_not_send_codes_or_enable_sms_reset():
     from fastapi.testclient import TestClient
-    new_user("exists@test.local")
-    r = TestClient(app).post("/api/auth/register", json={
-        "account": "exists@test.local", "code": "000000",
-        "password": "Abcd1234!", "role": "student"})
-    # 没有验证码时只能是「验证码」类错误，不能是「已注册」
-    assert r.status_code == 400
-    assert "已注册" not in r.json()["detail"], r.json()
+    client = TestClient(app)
+    account = "13800001009"
+    data = {"account": account, "password": "Abcd1234!"}
+    assert client.post("/api/auth/register", json=data).status_code == 200
+    assert client.post("/api/auth/verify/send", json={"account": account}).status_code == 404
+    assert client.post("/api/auth/reset/send", json={"account": account}).status_code == 400
+    assert client.post("/api/auth/reset", json={
+        "account": account, "code": "000000", "new_password": "otherpass1",
+    }).status_code == 400
+    assert not db.query("SELECT 1 FROM verification_codes WHERE account=?", (account,))
+
+
+def test_phone_registration_is_rate_limited():
+    from fastapi.testclient import TestClient
+    from app.services import ratelimit
+    for _ in range(20):
+        assert ratelimit.hit("register:testclient", 20, 3600)[0]
+    response = TestClient(app).post("/api/auth/register", json={
+        "account": "13800001009", "password": "Abcd1234!",
+    })
+    assert response.status_code == 429, response.text
+    assert int(response.headers["Retry-After"]) > 0
 
 
 # ---------------------------------------------------------------------------

@@ -14,9 +14,8 @@ from app import db
 from app.main import app
 from app.settings import user_dir
 
-# SQLite 下的用例之间不会自动隔离（conftest 的 `_clean_pg_tables` 只清 PG），
-# 不清就会撞两类东西：同一账号 60s 内重复发码被 429、固定 paper_id 主键冲突。
-_TABLES = ("verification_codes", "chunks", "refs", "translations", "papers",
+# 清空 SQLite 中固定主键的测试数据，避免在用例之间冲突。
+_TABLES = ("rate_events", "chunks", "refs", "translations", "papers",
            "runs", "jobs", "arxiv_tracks", "track_runs", "feedback",
            "graph_cache", "sessions", "users")
 
@@ -53,25 +52,20 @@ def _seed_paper(uid: str) -> None:
     (d / "guest.pdf").write_bytes(b"%PDF-1.4 guest")
 
 
-def _register(client: TestClient, account: str, captured: dict) -> dict:
-    r = client.post("/api/auth/verify/send",
-                    json={"account": account, "purpose": "register"})
-    assert r.status_code == 200, r.text
-    code = captured[account]
+def _register(client: TestClient, account: str) -> dict:
     r = client.post("/api/auth/register", json={
-        "account": account, "code": code, "password": "abc12345",
-        "role": "student", "display_name": "新账号",
+        "account": account, "password": "abc12345",
     })
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def test_guest_register_moves_papers_and_files(captured_codes):
+def test_guest_register_moves_papers_and_files():
     c = TestClient(app)
     gid = _guest(c)
     _seed_paper(gid)
 
-    body = _register(c, "adopt@test.local", captured_codes)
+    body = _register(c, "13800002001")
     uid = body["user"]["id"]
 
     assert body["adopted"]["papers"] == 1
@@ -89,22 +83,22 @@ def test_guest_register_moves_papers_and_files(captured_codes):
     assert not user_dir(gid).exists()
 
 
-def test_register_without_guest_data_still_works(captured_codes):
+def test_register_without_guest_data_still_works():
     c = TestClient(app)
     _guest(c)  # 有游客会话，但名下没有任何论文
 
-    body = _register(c, "empty@test.local", captured_codes)
-    assert body["user"]["account"] == "empty@test.local"
+    body = _register(c, "13800002002")
+    assert body["user"]["account"] == "13800002002"
     assert body["adopted"]["papers"] == 0
 
 
-def test_anonymous_register_has_no_adopted_field(captured_codes):
+def test_anonymous_register_has_no_adopted_field():
     c = TestClient(app)  # 没有游客会话
-    body = _register(c, "anon@test.local", captured_codes)
+    body = _register(c, "13800002003")
     assert "adopted" not in body
 
 
-def test_transfer_keeps_other_guests_data(captured_codes):
+def test_transfer_keeps_other_guests_data():
     """两个游客互不影响：A 迁移不该动 B 的任何一行。"""
     ca = TestClient(app)
     ga = _guest(ca)
@@ -118,7 +112,7 @@ def test_transfer_keeps_other_guests_data(captured_codes):
         ("p_other", gb, "另一个游客", "b.pdf", "ready", "2026-01-01T00:00:00+00:00"),
     )
 
-    body = _register(ca, "adopt2@test.local", captured_codes)
+    body = _register(ca, "13800002004")
     uid = body["user"]["id"]
     assert uid != gb
     assert db.query("SELECT 1 FROM papers WHERE id=?", ("p_other",))
