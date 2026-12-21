@@ -125,7 +125,7 @@ export default function UserMenu() {
             <div className="user-pop-account">{user.account}</div>
           </div>
           <Link href="/settings" role="menuitem" onClick={() => setOpen(false)}>
-            账号设置
+            👤 个人主页
           </Link>
           <button type="button" role="menuitem" onClick={logout} disabled={busy}>
             {busy ? "正在退出…" : "退出登录"}

@@ -47,10 +47,12 @@ def _probe_ocr() -> dict:
     """只探测依赖是否可加载，不实例化 PaddleOCR（避免健康检查拖慢）。"""
     paddle = importlib.util.find_spec("paddleocr") is not None
     tess = importlib.util.find_spec("pytesseract") is not None
+    rapid = importlib.util.find_spec("rapidocr_onnxruntime") is not None
     fitz_ok = importlib.util.find_spec("fitz") is not None or \
         importlib.util.find_spec("pymupdf") is not None
-    return {"ok": OCR_ENABLED and (paddle or tess) and fitz_ok,
-            "enabled": OCR_ENABLED, "paddleocr": paddle, "pytesseract": tess,
+    return {"ok": OCR_ENABLED and (rapid or paddle or tess) and fitz_ok,
+            "enabled": OCR_ENABLED, "rapidocr": rapid,
+            "paddleocr": paddle, "pytesseract": tess,
             "pymupdf": fitz_ok,
             "note": "探测的是模块可加载性；实际识别时才加载权重，避免健康检查变慢"}
 

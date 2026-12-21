@@ -9,8 +9,8 @@ import threading
 import numpy as np
 import requests
 
-from ..settings import (EMBEDDING_API_KEY, EMBEDDING_BASE_URL, EMBEDDING_DIM,
-                        EMBEDDING_MODEL, EMBEDDING_PROVIDER)
+from ..settings import EMBEDDING_DIM
+from . import appconfig
 
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
@@ -21,9 +21,10 @@ WORD = re.compile(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]")
 
 
 def _resolve_provider() -> str:
-    if EMBEDDING_PROVIDER in ("api", "local", "hash"):
-        return EMBEDDING_PROVIDER
-    return "api" if EMBEDDING_API_KEY else "hash"
+    provider = appconfig.get("embedding_provider")
+    if provider in ("api", "local", "hash"):
+        return provider
+    return "api" if appconfig.get("embedding_api_key") else "hash"
 
 
 def _hash_embed_one(text: str) -> np.ndarray:
@@ -56,15 +57,15 @@ def _api_embed(texts: list[str]) -> list[np.ndarray]:
     global _api_failed
     if _api_failed:
         raise RuntimeError("embedding api disabled after previous failure")
-    headers = {"Authorization": f"Bearer {EMBEDDING_API_KEY}",
+    headers = {"Authorization": f"Bearer {appconfig.get('embedding_api_key')}",
                "Content-Type": "application/json"}
     out: list[np.ndarray] = []
     for i in range(0, len(texts), 16):
         batch = texts[i:i + 16]
         resp = requests.post(
-            f"{EMBEDDING_BASE_URL}/embeddings",
+            f"{appconfig.get('embedding_base_url').rstrip('/')}/embeddings",
             headers=headers,
-            json={"model": EMBEDDING_MODEL, "input": batch},
+            json={"model": appconfig.get("embedding_model"), "input": batch},
             timeout=60,
         )
         if resp.status_code != 200:
@@ -80,7 +81,7 @@ def _local_embed(texts: list[str]) -> list[np.ndarray]:
     with _lock:
         if _local_model is None:
             from sentence_transformers import SentenceTransformer  # 可选依赖
-            _local_model = SentenceTransformer(EMBEDDING_MODEL)
+            _local_model = SentenceTransformer(appconfig.get("embedding_model"))
     vecs = _local_model.encode(texts, normalize_embeddings=True, batch_size=16)
     return [np.asarray(v, dtype=np.float32) for v in vecs]
 

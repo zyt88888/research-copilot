@@ -2,8 +2,11 @@
 import { apiBase } from "../../lib/apiBase";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Empty, ErrorState, SkeletonCard } from "../../components/State";
+import { PaperCascadeMulti } from "../../components/PaperCascade";
+import { renderMdLite } from "../../lib/mdLite";
 
-type Paper = { id: string; title: string; year: number | null };
+type Paper = { id: string; title: string; year: number | null;
+  category?: string | null; subcategory?: string | null };
 type Chunk = { id: string; page: number; kind: string; section: string; text: string; bbox?: number[] };
 
 // 单篇论文的原文对照面板（可独立收起、独立翻页、独立双语）
@@ -15,6 +18,7 @@ function PaperPanel({ paper, focus, fill = false }: {
   const [open, setOpen] = useState(true);
   const [chunks, setChunks] = useState<Chunk[] | null>(null);
   const [chunksErr, setChunksErr] = useState<string | null>(null);
+  const [numPages, setNumPages] = useState(0);
   const [page, setPage] = useState(1);
   const [bbox, setBbox] = useState<number[] | null>(null);
   const [hit, setHit] = useState<string | null>(null);
@@ -22,22 +26,51 @@ function PaperPanel({ paper, focus, fill = false }: {
   const [trans, setTrans] = useState<Record<string, string>>({});
   const bodyRef = useRef<HTMLDivElement>(null);
   const pid = paper.id;
+  const winRef = useRef<{ from: number; to: number } | null>(null);
 
-  // 载入分块
+  // 论文元信息（真实总页数，用于页码导航）
   useEffect(() => {
-    setChunks(null); setChunksErr(null); setHit(null); setBbox(null); setTrans({}); setPage(1);
-    fetch(`${apiBase()}/api/papers/${pid}/chunks`).then(r => {
+    setChunks(null); setChunksErr(null); setHit(null); setBbox(null);
+    setTrans({}); setPage(1); setNumPages(0);
+    winRef.current = null;
+    let alive = true;
+    fetch(`${apiBase()}/api/papers/${pid}`).then(r => {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return r.json();
-    }).then(j => setChunks(j.chunks || []))
-      .catch(e => setChunksErr(e instanceof Error ? e.message : String(e)));
+    }).then(m => { if (alive) setNumPages(m.num_pages || 0); })
+      .catch(() => { if (alive) setNumPages(0); });
+    return () => { alive = false; };
   }, [pid]);
+
+  // 分块按 20 页窗口懒加载：窗口始终跟随当前页。
+  // 旧实现固定拉前 20 页，证据定位到长文档深处（如第 247 页）时会
+  // 显示「本页无正文 / 第 247 页 / 共 16 页」的错乱。
+  useEffect(() => {
+    let alive = true;
+    const last = numPages || page + 19;
+    const from = Math.max(1, Math.min(page, Math.max(1, last - 19)));
+    const to = Math.min(last, from + 19);
+    const win = winRef.current;
+    if (win && from >= win.from && to <= win.to) return;
+    fetch(`${apiBase()}/api/papers/${pid}/chunks?from_page=${from}&to_page=${to}`).then(r => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    }).then(j => {
+      if (!alive) return;
+      winRef.current = { from, to };
+      setChunks(j.chunks || []);
+      setChunksErr(null);
+    }).catch(e => {
+      if (alive) setChunksErr(e instanceof Error ? e.message : String(e));
+    });
+    return () => { alive = false; };
+  }, [pid, page, numPages]);
 
   // 收到外部定位请求（点击证据溯源）
   useEffect(() => {
     if (!focus || focus.paperId !== pid) return;
     setBbox(focus.bbox);
-    setPage(focus.page);
+    setPage(Math.max(1, focus.page || 1));
     setHit(null);
   }, [focus?.nonce, pid]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -112,23 +145,9 @@ function PaperPanel({ paper, focus, fill = false }: {
     return () => { alive = false; };
   }, [lang, pid, chunks, page]);
 
-  const pages = useMemo(() => {
-    if (!chunks) return [];
-    return Array.from(new Set(chunks.map(c => c.page))).sort((a, b) => a - b);
-  }, [chunks]);
   const pageChunks = useMemo(
     () => (chunks || []).filter(c => c.page === page && c.kind !== "reference"),
     [chunks, page]);
-
-  function jumpToPage(p: number) {
-    if (!pages.length) return;
-    const clamped = Math.min(Math.max(p, pages[0]), pages[pages.length - 1]);
-    setPage(clamped);
-    if (hit && chunks && !chunks.find(c => c.id === hit && c.page === clamped)) {
-      setHit(null); setBbox(null);
-    }
-    bodyRef.current?.scrollTo({ top: 0 });
-  }
 
   return (
     <div className={`card panel-card${fill ? " fill" : ""}`} style={{ marginBottom: 12 }}>
@@ -163,12 +182,14 @@ function PaperPanel({ paper, focus, fill = false }: {
 
           <div className="row" style={{ marginTop: 8, justifyContent: "space-between" }}>
             <button className="btn ghost" style={{ padding: "2px 10px" }}
-              disabled={!pages.length || page <= pages[0]}
-              onClick={() => jumpToPage(pages[pages.indexOf(page) - 1] ?? page)}>‹ 上一页</button>
-            <span style={{ fontSize: 12, color: "var(--ink-3)" }}>第 {page} 页 / 共 {pages.length} 页</span>
+              disabled={page <= 1}
+              onClick={() => setPage(p => Math.max(1, p - 1))}>‹ 上一页</button>
+            <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
+              第 {page} 页{numPages ? ` / 共 ${numPages} 页` : ""}
+            </span>
             <button className="btn ghost" style={{ padding: "2px 10px" }}
-              disabled={!pages.length || page >= pages[pages.length - 1]}
-              onClick={() => jumpToPage(pages[pages.indexOf(page) + 1] ?? page)}>下一页 ›</button>
+              disabled={!!numPages && page >= numPages}
+              onClick={() => setPage(p => p + 1)}>下一页 ›</button>
           </div>
 
           <div ref={bodyRef} className="panel-body">
@@ -180,7 +201,8 @@ function PaperPanel({ paper, focus, fill = false }: {
                 <div className="sk-line" style={{ width: "75%" }} />
               </div>
             ) : pageChunks.length === 0 ? (
-              <Empty compact icon="📄" title="本页无正文" desc="试试翻页。" />
+              <Empty compact icon="📄" title="本页没有文本段落"
+                desc="这一页可能是整页图表；试试上一页 / 下一页。" />
             ) : (
               pageChunks.map(c => (
                 <div key={c.id} id={`pp-${pid}-${c.id}`}
@@ -232,7 +254,7 @@ export default function ChatPage() {
   async function loadPapers() {
     setPapersLoading(true); setPapersErr(null);
     try {
-      const r = await fetch(`${apiBase()}/api/papers`);
+      const r = await fetch(`${apiBase()}/api/papers?limit=100`);
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
       setPapers(j.papers || []);
@@ -384,30 +406,14 @@ export default function ChatPage() {
         {papersErr && <ErrorState title="论文列表载入失败" message={papersErr} onRetry={loadPapers} />}
         {!papersLoading && !papersErr && papers.length === 0 &&
           <Empty icon="📚" title="论文库为空" desc="请先到首页上传 PDF。" />}
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
-          {papers.map(p => {
-            const on = selected.includes(p.id);
-            return (
-              <button key={p.id}
-                onClick={() => setSelected(arr => on
-                  ? arr.filter(x => x !== p.id)
-                  : (mode === "chat" && !hierarchical ? [p.id] : [...arr, p.id]))}
-                className={`chip ghost ${on ? "chip" : ""}`}
-                style={{
-                  border: "1px solid var(--line)",
-                  background: on ? "var(--brand)" : "#fff",
-                  color: on ? "#fff" : "var(--ink-2)",
-                  cursor: "pointer", padding: "4px 10px", fontSize: 12,
-                }}>
-                {p.title?.slice(0, 34) || p.id}
-              </button>
-            );
-          })}
-        </div>
-        {mode === "chat" && (
-          <div style={{ marginTop: 8, fontSize: 12, color: "var(--ink-3)" }}>
-            点选论文可只在这几篇里检索；不选则检索全库（{papers.length} 篇）。
-          </div>
+        {!papersLoading && !papersErr && papers.length > 0 && (
+          <PaperCascadeMulti papers={papers} selected={selected}
+            onToggle={id => setSelected(arr => arr.includes(id)
+              ? arr.filter(x => x !== id)
+              : (mode === "chat" && !hierarchical ? [id] : [...arr, id]))}
+            hint={mode === "chat"
+              ? `勾选论文可只在这几篇里检索；不选则检索全库（${papers.length} 篇）。`
+              : "勾选要一起对比的论文；切换分类不会清除已选。"} />
         )}
       </section>
 
@@ -456,17 +462,17 @@ export default function ChatPage() {
                 {answerTranslated ? (
                   (answer.answer || "").split(/\n{2,}/).filter((p: string) => p.trim()).map((p: string, i: number) => (
                     <div key={i} style={{ marginBottom: 12 }}>
-                      <div style={{ whiteSpace: "pre-wrap" }}>{p}</div>
+                      <div>{renderMdLite(p)}</div>
                       {answerTrans[i] && answerTrans[i] !== p && (
                         <div style={{ marginTop: 4, color: "var(--ink-3)", fontSize: 13, paddingLeft: 8,
                           borderLeft: "3px solid var(--brand)" }}>
-                          🇨🇳 {answerTrans[i]}
+                          🇨🇳 {renderMdLite(answerTrans[i])}
                         </div>
                       )}
                     </div>
                   ))
                 ) : (
-                  <div style={{ whiteSpace: "pre-wrap" }}>{answer.answer}</div>
+                  <div>{renderMdLite(answer.answer)}</div>
                 )}
               </div>
               {(answer.sources?.length || 0) > 0 && (

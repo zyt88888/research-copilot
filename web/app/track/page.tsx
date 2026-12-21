@@ -242,7 +242,7 @@ export default function TrackPage() {
                   </span>
                 </div>
 
-                <div style={{ height: 5, borderRadius: 99, background: "#eef2ff",
+                <div style={{ height: 5, borderRadius: 99, background: "#fdf0ea",
                   marginTop: 10, overflow: "hidden" }}>
                   <div style={{ height: "100%", width: `${Math.max(4, Math.round(t.relevance * 100))}%`,
                     background: "var(--brand-grad)" }} />

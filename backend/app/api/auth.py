@@ -43,6 +43,8 @@ class SendBody(BaseModel):
 class RegisterBody(BaseModel):
     account: str
     password: str
+    # 注册时必须选择身份（教师/学生/科研工作者/工程师/其他），由前端强制选择。
+    role: str = "other"
 
 
 class LoginBody(BaseModel):
@@ -478,6 +480,10 @@ def register(body: RegisterBody, request: Request, response: Response,
     ok, reason = auth.validate_password(body.password)
     if not ok:
         raise HTTPException(status_code=400, detail=reason)
+    role = (body.role or "").strip()
+    if role not in auth.ROLES:
+        raise HTTPException(status_code=400,
+                            detail="请选择身份：" + "、".join(auth.ROLE_LABELS.values()))
     ok, retry = ratelimit.hit(f"register:{client_ip(request)}", 20, 3600)
     if not ok:
         raise HTTPException(status_code=429, detail=f"注册尝试过多，请 {retry} 秒后再试",
@@ -485,6 +491,7 @@ def register(body: RegisterBody, request: Request, response: Response,
 
     try:
         user = auth.create_user(account, body.password, phone=account,
+                                role=role,
                                 display_name=f"用户{account[-4:]}")
     except Exception as exc:
         # 库上的唯一约束兜住并发注册；无关数据库错误不冒充重复注册。

@@ -30,6 +30,13 @@ export default function GraphPage() {
   const [hidden, setHidden] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
   const [view, setView] = useState({ k: 1, x: 0, y: 0 });
+  // 文库选取：图谱支持只看选中的论文（后端 /api/graph 接受 paper_ids）
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [library, setLibrary] = useState<any[]>([]);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [activeIds, setActiveIds] = useState<string[]>([]);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [pickerLoading, setPickerLoading] = useState(false);
   const [survey, setSurvey] = useState<any>(null);
   const [surveyLoading, setSurveyLoading] = useState(false);
   const [surveyErr, setSurveyErr] = useState<string | null>(null);
@@ -59,10 +66,11 @@ export default function GraphPage() {
   const VW = Math.max(320, Math.round(box.w) || W);
   const VH = Math.max(240, Math.round(box.h) || H);
 
-  async function load() {
+  async function load(ids: string[] = activeIds) {
     setLoading(true); setErr(null);
+    const qs = ids.length ? `?paper_ids=${encodeURIComponent(ids.join(","))}` : "";
     try {
-      const g = await fetch(`${apiBase()}/api/graph`).then(r => {
+      const g = await fetch(`${apiBase()}/api/graph${qs}`).then(r => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json();
       });
@@ -73,13 +81,36 @@ export default function GraphPage() {
       setLoading(false);
     }
     // 前沿 Idea 计算较慢，独立加载，不阻塞图谱主体
-    fetch(`${apiBase()}/api/future`)
+    fetch(`${apiBase()}/api/future${qs}`)
       .then(r => r.ok ? r.json() : null)
       .then(data => setFuture(Array.isArray(data?.items) ? data : null))
       .catch(() => setFuture(null));
   }
 
   useEffect(() => { load(); }, []);
+
+  async function openPicker() {
+    setPickerOpen(true); setPickerLoading(true);
+    setPicked(activeIds); setPickerQuery("");
+    try {
+      const r = await fetch(`${apiBase()}/api/papers?limit=100`).then(x => {
+        if (!x.ok) throw new Error(`HTTP ${x.status}`);
+        return x.json();
+      });
+      setLibrary(Array.isArray(r.papers) ? r.papers : []);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPickerLoading(false);
+    }
+  }
+
+  async function confirmPicker() {
+    setPickerOpen(false);
+    setActiveIds(picked);
+    setSelected(null);
+    await load(picked);
+  }
 
   async function genSurvey() {
     setShowSurvey(true); setSurveyLoading(true); setSurveyErr(null);
@@ -174,6 +205,14 @@ export default function GraphPage() {
           <div className="row" style={{ gap: 6 }}>
             <input type="text" placeholder="搜索论文标题…" value={query}
               onChange={e => setQuery(e.target.value)} style={{ width: 190 }} />
+            <button className="btn" type="button" onClick={() => void openPicker()}>
+              📚 从文库选取{activeIds.length ? `（${activeIds.length}）` : ""}
+            </button>
+            {activeIds.length > 0 && (
+              <button className="btn ghost" type="button" onClick={() => { setActiveIds([]); setPicked([]); load([]); }}>
+                清除选择
+              </button>
+            )}
             <button className="btn ghost" disabled={surveyLoading} onClick={genSurvey}>📝 领域综述</button>
             <button className="btn ghost" onClick={() => zoom(1.2)}>＋</button>
             <button className="btn ghost" onClick={() => zoom(1 / 1.2)}>－</button>
@@ -255,7 +294,7 @@ export default function GraphPage() {
               const p = positions[n.id];
               if (!p) return null;
               const color = n.role === "bedrock" ? "#f59e0b"
-                : n.role === "frontier" ? "#10b981" : "#6366f1";
+                : n.role === "frontier" ? "#10b981" : "#e89076";
               const r = Math.max(6, Math.min(19, n.size * 0.36));
               const dim = isDim(n.id);
               return (
@@ -388,7 +427,7 @@ export default function GraphPage() {
                   <span style={{ color: "var(--ink-3)", width: 22, flex: "0 0 auto" }}>{idx + 1}</span>
                   <span style={{ width: 8, height: 8, borderRadius: "50%", flex: "0 0 auto",
                     background: n.role === "bedrock" ? "#f59e0b"
-                      : n.role === "frontier" ? "#10b981" : "#6366f1" }} />
+                      : n.role === "frontier" ? "#10b981" : "#e89076" }} />
                   <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {n.label || n.title}
                   </span>
@@ -423,6 +462,59 @@ export default function GraphPage() {
         </section>
       )}
       </div>
+
+      {pickerOpen && (
+        <div role="dialog" aria-modal="true" aria-label="从文库选取论文"
+          style={{ position: "fixed", inset: 0, zIndex: 80, background: "rgba(15,23,42,.55)",
+            display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+          <div className="card" style={{ width: "min(640px, 100%)", maxHeight: "82vh",
+            display: "flex", flexDirection: "column", padding: 18 }}>
+            <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+              <h3 style={{ margin: 0 }}>从文库选取论文</h3>
+              <button className="btn ghost" type="button" aria-label="关闭"
+                onClick={() => setPickerOpen(false)}>✕</button>
+            </div>
+            <p style={{ color: "var(--ink-3)", fontSize: 13, margin: "8px 0" }}>
+              勾选要纳入图谱的论文，点「确认选取」后图谱会按所选论文重新构建。不选则使用整个文库。
+            </p>
+            <input type="text" placeholder="搜索论文标题…" value={pickerQuery}
+              onChange={e => setPickerQuery(e.target.value)}
+              aria-label="搜索文库论文" style={{ marginBottom: 8 }} />
+            <div style={{ flex: 1, minHeight: 120, overflowY: "auto",
+              border: "1px solid var(--line)", borderRadius: 8 }}>
+              {pickerLoading ? <div className="sk-label" style={{ padding: 16 }}>正在载入文库…</div>
+                : library.length === 0 ? <div style={{ padding: 16, fontSize: 13 }}>文库里还没有论文。</div>
+                : library.filter(p => !pickerQuery.trim()
+                    || (p.title || "").toLowerCase().includes(pickerQuery.trim().toLowerCase()))
+                  .map(p => (
+                    <label key={p.id} style={{ display: "flex", gap: 8, alignItems: "flex-start",
+                      padding: "8px 10px", borderBottom: "1px solid var(--line)", cursor: "pointer" }}>
+                      <input type="checkbox" checked={picked.includes(p.id)}
+                        onChange={() => setPicked(ids => ids.includes(p.id)
+                          ? ids.filter(x => x !== p.id) : [...ids, p.id])} />
+                      <span style={{ flex: 1, fontSize: 13 }}>{p.title || "(未命名)"}</span>
+                      <span className="chip">{p.category || "other"}</span>
+                    </label>
+                  ))}
+            </div>
+            <div className="row" style={{ justifyContent: "space-between", marginTop: 12, gap: 8 }}>
+              <span style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                已选 {picked.length} 篇
+                <button className="btn ghost" type="button" style={{ marginLeft: 8, padding: "2px 8px" }}
+                  onClick={() => setPicked(library.map(p => p.id))}>全选</button>
+                <button className="btn ghost" type="button" style={{ marginLeft: 4, padding: "2px 8px" }}
+                  onClick={() => setPicked([])}>清空</button>
+              </span>
+              <span className="row" style={{ gap: 8 }}>
+                <button className="btn ghost" type="button" onClick={() => setPickerOpen(false)}>取消</button>
+                <button className="btn" type="button" onClick={() => void confirmPicker()}>
+                  ✓ 确认选取
+                </button>
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -156,6 +156,18 @@ DISCIPLINES: dict[str, dict] = {
 DISCIPLINE_LABELS: dict[str, str] = {k: v["label"] for k, v in DISCIPLINES.items()}
 DISCIPLINES_KEYS: tuple[str, ...] = tuple(DISCIPLINES)
 
+# 自定义学科/方向：用户可自行输入分类名。为了不和预设 key 冲突、也不破坏
+# `category in DISCIPLINES` 这类判断，落库时用 `custom:` 前缀标记，展示时去掉。
+CUSTOM_PREFIX = "custom:"
+
+
+def is_custom(value: str | None) -> bool:
+    return bool(value) and value.startswith(CUSTOM_PREFIX)
+
+
+def custom_text(value: str | None) -> str:
+    return value[len(CUSTOM_PREFIX):] if is_custom(value) else ""
+
 # 短名：375px 的折叠行里全名会把标题挤成两行，徽标只显示短名。
 # 「物理与天文 → 物理」「人文与社会科学 → 人文」这类截断都手写，
 # 不做字符串裁剪——中文按字数截会截出「人文与社」这种半截词。
@@ -212,9 +224,17 @@ def normalize(category: str | None, subcategory: str | None = "") -> tuple[str, 
     2. 二级不属于该一级 → 二级置空，但**保留一级**——用户想按学科筛选的意图
        比「方向对不上就整条丢弃」更值得尊重；
     3. 什么都对不上 → ("other", "")。
+
+    自定义值（用户自行输入的学科/方向）以 `custom:` 前缀落库，normalize 时原样
+    保留，不走上面的收敛——否则用户辛辛苦苦输入的分类会被打折成「其他」。
     """
     cat = (category or "").strip()
     sub = (subcategory or "").strip()
+
+    # 自定义学科：保留；自定义方向只在它也带 custom: 前缀时一并保留，
+    # 避免把「预设学科 + 一个恰好同名的非法方向」误当成自定义。
+    if is_custom(cat):
+        return cat, (sub if is_custom(sub) else "")
 
     if cat not in DISCIPLINES:
         if cat in LEGACY_MAP:                      # 老 key 直接按映射走
@@ -226,6 +246,9 @@ def normalize(category: str | None, subcategory: str | None = "") -> tuple[str, 
             return SUB_PARENT[sub], sub
         return "other", ""
 
+    # 预设学科下的自定义方向也保留（如「计算机科学 · 脑机接口」）。
+    if is_custom(sub):
+        return cat, sub
     if sub and SUB_PARENT.get(sub) == cat:
         return cat, sub
     return cat, ""
@@ -246,7 +269,11 @@ def catalog() -> list[dict]:
 def display(category: str | None, subcategory: str | None = "") -> str:
     """展示用全名：「计算机科学 · 自然语言处理」，无方向时只给学科名。"""
     cat, sub = normalize(category, subcategory)
-    base = DISCIPLINE_LABELS.get(cat, DISCIPLINE_LABELS["other"])
+    if is_custom(cat):
+        base = custom_text(cat)
+    else:
+        base = DISCIPLINE_LABELS.get(cat, DISCIPLINE_LABELS["other"])
     if sub:
-        return f"{base} · {SUB_LABELS.get(sub, sub)}"
+        sub_label = custom_text(sub) if is_custom(sub) else SUB_LABELS.get(sub, sub)
+        return f"{base} · {sub_label}"
     return base

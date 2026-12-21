@@ -16,21 +16,12 @@ type User = {
   role?: string;
   role_label?: string;
   is_guest?: boolean | number;
-  // 扫码建出来的账号存的是不可用哨兵，前端据此把「修改密码」换成「设置密码」
+  // 无密码账号存的是不可用哨兵，前端据此把「修改密码」换成「设置密码」
   has_password?: boolean;
   institution?: string;
   department?: string;
   research_field?: string;
   avatar?: string;
-};
-
-type Identity = {
-  provider: string;
-  label: string;
-  nickname: string;
-  avatar: string;
-  created_at?: string;
-  last_login_at?: string;
 };
 
 type Msg = { ok: boolean; text: string } | null;
@@ -51,9 +42,21 @@ export default function SettingsPage() {
   const [savingPw, setSavingPw] = useState(false);
   const [pwMsg, setPwMsg] = useState<Msg>(null);
 
-  const [identities, setIdentities] = useState<Identity[]>([]);
-  const [unbinding, setUnbinding] = useState("");
-  const [idMsg, setIdMsg] = useState<Msg>(null);
+  type AiConfig = {
+    llm_enabled: boolean; llm_api_key: boolean; llm_api_key_mask: string;
+    llm_base_url: string; llm_model: string;
+    embedding_provider: string; embedding_effective: string;
+    embedding_api_key: boolean; embedding_base_url: string; embedding_model: string;
+  };
+  const [ai, setAi] = useState<AiConfig | null>(null);
+  const [aiKey, setAiKey] = useState("");
+  const [aiKeyConfirm, setAiKeyConfirm] = useState("");
+  const [aiBase, setAiBase] = useState("");
+  const [aiModel, setAiModel] = useState("");
+  const [aiEmbProvider, setAiEmbProvider] = useState("hash");
+  const [aiMsg, setAiMsg] = useState<Msg>(null);
+  const [savingAi, setSavingAi] = useState(false);
+
   const meLoaded = useRef(false);
 
   useEffect(() => {
@@ -73,19 +76,18 @@ export default function SettingsPage() {
         setField(d.user.research_field || "");
       })
       .catch(() => { /* 401 由 lib/http 统一跳登录 */ });
-    loadIdentities();
+    apiJson<AiConfig>("/api/config/ai")
+      .then((d) => {
+        setAi(d);
+        setAiBase(d.llm_base_url || "");
+        setAiModel(d.llm_model || "");
+        setAiEmbProvider(d.embedding_provider || "hash");
+      })
+      .catch(() => { /* 配置读取失败不阻断资料页 */ });
   }, []);
-
-  function loadIdentities() {
-    apiJson<{ identities: Identity[] }>("/api/auth/identities")
-      .then((d) => setIdentities(d.identities || []))
-      .catch(() => { /* 未登录由 lib/http 统一处理；这里静默即可 */ });
-  }
 
   const isGuest = Boolean(Number(user?.is_guest ?? 0));
   const hasPassword = user?.has_password !== false;
-  // 没有密码又只剩一条绑定时不能解：解完这个账号再无登录方式（服务端也拒 409）
-  const lastOnly = !hasPassword && identities.length <= 1;
 
   async function saveProfile(e: React.FormEvent) {
     e.preventDefault();
@@ -139,7 +141,6 @@ export default function SettingsPage() {
       });
       setOldPw(""); setNewPw(""); setConfirmPw("");
       if (d.was_set) {
-        // 设完密码才轮到「解绑唯一的第三方账号」——按钮状态跟着变
         setUser((u) => (u ? { ...u, has_password: true } : u));
         setPwMsg({ ok: true, text: "已设置登录密码，之后可以用上方账号 + 这个密码登录" });
       } else {
@@ -152,22 +153,26 @@ export default function SettingsPage() {
     }
   }
 
-  async function unbind(provider: string, label: string) {
-    if (unbinding) return;
-    if (!window.confirm(`解绑${label}后就不能再用它登录这个账号了（账号本身不会删除）。确定解绑？`)) {
-      return;
-    }
-    setUnbinding(provider);
-    setIdMsg(null);
+  async function saveAi(e: React.FormEvent) {
+    e.preventDefault();
+    if (savingAi) return;
+    setSavingAi(true); setAiMsg(null);
     try {
-      await apiJson(`/api/auth/identities/${provider}`, { method: "DELETE" });
-      setIdentities((list) => list.filter((i) => i.provider !== provider));
-      setIdMsg({ ok: true, text: `已解绑${label}` });
-    } catch (e) {
-      setIdMsg({ ok: false, text: errorMessage(e) });
-    } finally {
-      setUnbinding("");
-    }
+      const payload: Record<string, string> = {
+        llm_base_url: aiBase.trim(), llm_model: aiModel.trim(),
+        embedding_provider: aiEmbProvider,
+      };
+      if (aiKey.trim()) payload.llm_api_key = aiKey.trim();
+      if (aiKeyConfirm.trim()) payload.llm_api_key_confirm = aiKeyConfirm.trim();
+      const d = await apiJson<AiConfig>("/api/config/ai", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      setAi(d); setAiKey(""); setAiKeyConfirm("");
+      setAiMsg({ ok: true, text: d.llm_enabled ? "已启用在线模型" : "已保存；未填写密钥时保持离线模式" });
+    } catch (err) {
+      setAiMsg({ ok: false, text: errorMessage(err) });
+    } finally { setSavingAi(false); }
   }
 
   // 资料没回来就先不渲染表单。
@@ -179,7 +184,7 @@ export default function SettingsPage() {
   if (!user) {
     return (
       <div style={{ maxWidth: 720 }}>
-        <h1 style={{ fontSize: 22, margin: "4px 0 6px" }}>账号设置</h1>
+        <h1 style={{ fontSize: 22, margin: "4px 0 6px" }}>个人主页</h1>
         <p style={{ color: "var(--ink-3)", fontSize: 13 }}>加载中…</p>
       </div>
     );
@@ -187,9 +192,9 @@ export default function SettingsPage() {
 
   return (
     <div style={{ maxWidth: 720 }}>
-      <h1 style={{ fontSize: 22, margin: "4px 0 6px" }}>账号设置</h1>
+      <h1 style={{ fontSize: 22, margin: "4px 0 6px" }}>个人主页</h1>
       <p style={{ color: "var(--ink-3)", fontSize: 13, margin: "0 0 20px" }}>
-        {user.account}
+        {user.account} · 昵称、身份等信息可随时在这里修改
       </p>
 
       <form className="card" onSubmit={saveProfile}>
@@ -293,9 +298,8 @@ export default function SettingsPage() {
 
           {!hasPassword && (
             <p style={{ fontSize: 13, color: "var(--ink-2)", margin: "0 0 14px", lineHeight: 1.75 }}>
-              这个账号是通过扫码创建的，还没有可用密码。设置一个之后，
-              就能用上方账号 <code>{user?.account}</code> 加密码登录，
-              也不怕第三方通道哪天不可用。
+              这个账号还没有可用密码。设置一个之后，
+              就能用上方账号 <code>{user?.account}</code> 加密码登录。
             </p>
           )}
 
@@ -353,69 +357,63 @@ export default function SettingsPage() {
         </form>
       )}
 
-      <div className="card">
-        <h2 style={{ fontSize: 15, margin: "0 0 8px" }}>第三方账号</h2>
-        <p style={{ fontSize: 12.5, color: "var(--ink-3)", margin: "0 0 12px" }}>
-          扫码登录时绑定的微信 / QQ。解绑只断开这层映射，账号与文库都还在。
+      <form className="card" onSubmit={saveAi} style={{ marginTop: 18 }}>
+        <h2 style={{ fontSize: 15, margin: "0 0 10px" }}>AI 能力（可选）</h2>
+        <p style={{ color: "var(--ink-3)", fontSize: 12.5, lineHeight: 1.7, margin: "0 0 14px" }}>
+          不填密钥也能使用全部功能：Agent 走本地检索 + 抽取式归纳，翻译走离线 NMT，
+          检索用零依赖哈希向量。填入任意 OpenAI 兼容网关的密钥后，Agent 规划、问答、
+          翻译与语义检索会自动切换为在线模式。密钥只保存在服务端，不会回显。
         </p>
+        {ai && (
+          <div className="row" style={{ gap: 8, flexWrap: "wrap", marginBottom: 14, fontSize: 12 }}>
+            <span className="chip">大模型：{ai.llm_enabled ? "已启用" : "离线"}</span>
+            <span className="chip">当前模型：{ai.llm_model || "—"}</span>
+            <span className="chip">向量：{ai.embedding_effective}</span>
+            {ai.llm_api_key && <span className="chip">密钥：{ai.llm_api_key_mask}</span>}
+          </div>
+        )}
+        <div style={{ marginBottom: 14 }}>
+          <label htmlFor="ai-key" className="form-label">API Key <span className="form-hint">留空表示沿用已保存密钥</span></label>
+          <input id="ai-key" type="password" autoComplete="off" value={aiKey}
+            onChange={(e) => setAiKey(e.target.value)} className="form-input"
+            placeholder="sk-…（仅保存在服务端）" />
+        </div>
+        {ai?.llm_api_key && (
+          <div style={{ marginBottom: 14 }}>
+            <label htmlFor="ai-key-confirm" className="form-label">当前密钥 <span className="form-hint">已配置过密钥，修改模型或更换密钥需先出示当前密钥</span></label>
+            <input id="ai-key-confirm" type="password" autoComplete="off" value={aiKeyConfirm}
+              onChange={(e) => setAiKeyConfirm(e.target.value)} className="form-input"
+              placeholder="当前生效的 API Key" />
+          </div>
+        )}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 14 }}>
+          <div>
+            <label htmlFor="ai-base" className="form-label">Base URL</label>
+            <input id="ai-base" value={aiBase} onChange={(e) => setAiBase(e.target.value)}
+              className="form-input" placeholder="https://api.deepseek.com/v1" />
+          </div>
+          <div>
+            <label htmlFor="ai-model" className="form-label">模型名</label>
+            <input id="ai-model" value={aiModel} onChange={(e) => setAiModel(e.target.value)}
+              className="form-input" placeholder="deepseek-chat" />
+          </div>
+        </div>
+        <div style={{ marginBottom: 14 }}>
+          <label htmlFor="ai-emb" className="form-label">Embedding</label>
+          <select id="ai-emb" value={aiEmbProvider} onChange={(e) => setAiEmbProvider(e.target.value)}
+            className="form-input">
+            <option value="hash">哈希向量（零依赖，默认）</option>
+            <option value="auto">自动：有密钥则走 API</option>
+            <option value="api">API 语义向量</option>
+            <option value="local">本地语义模型（需自行安装依赖）</option>
+          </select>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <button className="btn" type="submit" disabled={savingAi}>{savingAi ? "保存中…" : "保存 AI 配置"}</button>
+          {aiMsg && <span style={{ fontSize: 12.5, color: aiMsg.ok ? "var(--ok)" : "var(--err)" }}>{aiMsg.text}</span>}
+        </div>
+      </form>
 
-        {identities.length === 0 ? (
-          <p style={{ fontSize: 13, color: "var(--ink-2)", margin: 0 }}>
-            还没有绑定任何第三方账号。下次扫码登录时会自动绑定。
-          </p>
-        ) : (
-          <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
-            {identities.map((it) => (
-              <li
-                key={it.provider}
-                style={{
-                  display: "flex", alignItems: "center", gap: 10,
-                  padding: "10px 0", borderTop: "1px solid var(--line)",
-                }}
-              >
-                {/* 厂商头像是外链，CSP 的 img-src 只放行本站数据；与其显示一个
-                    裂图，不如按昵称首字画一个圆点，与顶栏头像的处理一致。 */}
-                <span className="user-avatar" aria-hidden="true">
-                  {(it.nickname || it.label).slice(0, 1)}
-                </span>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 13.5 }}>
-                    {it.label}
-                    {it.nickname && (
-                      <span style={{ color: "var(--ink-3)", marginLeft: 8 }}>{it.nickname}</span>
-                    )}
-                  </div>
-                  {it.last_login_at && (
-                    <div style={{ fontSize: 11.5, color: "var(--ink-3)" }}>
-                      最近使用：{it.last_login_at.slice(0, 10)}
-                    </div>
-                  )}
-                </div>
-                <button
-                  className="btn ghost"
-                  type="button"
-                  disabled={unbinding === it.provider || lastOnly}
-                  title={lastOnly ? "这是唯一的登录方式，请先设置登录密码" : ""}
-                  onClick={() => unbind(it.provider, it.label)}
-                >
-                  {unbinding === it.provider ? "解绑中…" : "解绑"}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-
-        {lastOnly && identities.length === 1 && (
-          <p style={{ fontSize: 12.5, color: "var(--ink-3)", margin: "10px 0 0" }}>
-            它现在是这个账号唯一的登录方式，先在上面设置密码才能解绑。
-          </p>
-        )}
-        {idMsg && (
-          <p style={{ fontSize: 12.5, margin: "10px 0 0", color: idMsg.ok ? "var(--ok)" : "var(--err)" }}>
-            {idMsg.text}
-          </p>
-        )}
-      </div>
     </div>
   );
 }

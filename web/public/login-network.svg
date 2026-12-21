@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" fill="none">
+  <defs>
+    <radialGradient id="node"><stop stop-color="#b8ffff" stop-opacity=".7"/><stop offset="1" stop-color="#86f5ff" stop-opacity="0"/></radialGradient>
+    <pattern id="grid" width="58" height="58" patternUnits="userSpaceOnUse"><path d="M58 0H0v58" stroke="#c4f5ff" stroke-opacity=".14" stroke-width=".65"/></pattern>
+    <g id="spark"><circle r="12" fill="url(#node)"/><circle r="2.5" fill="#bafaff"/></g>
+  </defs>
+  <path fill="url(#grid)" opacity=".45" d="M0 0h1440v900H0z"/>
+  <g stroke="#a4eaff" stroke-width="1">
+    <path opacity=".6" d="M36 94V36h58m1252 0h58v58M36 804v60h58m1252 0h58v-60"/>
+    <path opacity=".45" d="M137 190h66l32-28h83v31h44m752-42h72l46-44h136M92 756h110l40-43h73m806 28h63l36 34h88"/>
+    <path opacity=".6" d="m402 471 57-73 54 24 42-116 72-55 46 67 66 58 63-25m-400 120 107 51 56 91 90-23 35 110 83-64 49-77 85 24 44-89 62 61m-554-1 75-83 139-31 59 75 112-22-58-55 64-52m-285 249 51-115 94-33 44 102m-228-240 57-94 128 70 54 115m-106 3 73 97 69-45 100 67m-353-86 94 68 35 110 88 20 108-44"/>
+    <path opacity=".4" d="m1030 347 88 49 99-110 90-8 71-77m-286 354 64 46 151-59 68 60m-760 95-100 66-55-12-55 59"/>
+    <circle cx="735" cy="138" r="24" opacity=".65"/><circle cx="735" cy="138" r="8" opacity=".65"/><path d="M735 106v14m0 36v14m-32-32h14m36 0h14" opacity=".65"/>
+  </g>
+  <g><use href="#spark" x="402" y="471"/><use href="#spark" x="459" y="398"/><use href="#spark" x="513" y="422"/><use href="#spark" x="555" y="306"/><use href="#spark" x="627" y="251"/><use href="#spark" x="673" y="318"/><use href="#spark" x="739" y="376"/><use href="#spark" x="802" y="351"/><use href="#spark" x="509" y="522"/><use href="#spark" x="565" y="613"/><use href="#spark" x="655" y="590"/><use href="#spark" x="690" y="700"/><use href="#spark" x="773" y="636"/><use href="#spark" x="822" y="559"/><use href="#spark" x="907" y="583"/><use href="#spark" x="951" y="494"/><use href="#spark" x="1013" y="555"/><use href="#spark" x="1118" y="396"/><use href="#spark" x="1217" y="286"/><use href="#spark" x="1307" y="278"/><use href="#spark" x="1156" y="601"/><use href="#spark" x="1307" y="542"/><use href="#spark" x="465" y="761"/><use href="#spark" x="362" y="193"/></g>
+</svg>

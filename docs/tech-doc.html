@@ -107,9 +107,10 @@
   <h1>科研小助手 Agent<br><span style="font-size:16pt;color:#93c5fd;font-weight:600">Research Copilot</span></h1>
   <div class="sub">面向科研 PDF 全流程的多模态解析、可追溯 RAG 与可审计 Agent</div>
   <div class="meta">
-    文档版本：v1.0 &nbsp;|&nbsp; 日期：2026 年 11 月<br>
-    代码仓库：github.com/zyt88888/research-copilot（含完整提交历史）<br>
-    演示视频：6 分 14 秒 · 1920×1080 · MP4（普通话讲解 / 中文字幕）
+    文档版本：v1.1 &nbsp;|&nbsp; 日期：2026 年 12 月<br>
+    代码仓库：公开托管地址见 README 头部（含完整提交历史）<br>
+    在线演示：公网演示地址见 README 头部（如需登录，评审账号一并给出）<br>
+    演示视频：5–8 分钟 · ≥1920×1080 · MP4（普通话讲解 / 可配字幕），脚本见 docs/demo-video-script.md
   </div>
   <div class="stats">
     <div class="stat"><div class="n">23</div><div class="l">演示库论文</div></div>
@@ -126,7 +127,7 @@
   <ul class="toc">
     <li><span class="n">01</span><span class="t">项目概述</span><span class="d">背景 / 定位 / 提交信息速览</span></li>
     <li><span class="n">02</span><span class="t">需求分析</span><span class="d">赛题六模块映射 / 用户场景 / 非功能需求</span></li>
-    <li><span class="n">03</span><span class="t">系统架构设计</span><span class="d">总体架构 / 数据模型 / 关键链路 / 部署拓扑</span></li>
+    <li><span class="n">03</span><span class="t">系统架构设计</span><span class="d">总体架构 / 数据模型 / 数据库层分页与分类 / 关键链路 / 部署拓扑</span></li>
     <li><span class="n">04</span><span class="t">AI 技术方案</span><span class="d">选型理由 / 集成方式 / 优化策略 / 抗幻觉</span></li>
     <li><span class="n">05</span><span class="t">核心功能实现</span><span class="d">模块一至六 + Agent 闭环（逐模块截图）</span></li>
     <li><span class="n">06</span><span class="t">测试与部署</span><span class="d">测试体系 / 实测指标 / Docker 部署 / 安全合规</span></li>
@@ -143,7 +144,7 @@
     <div class="card"><h4>文档范围</h4><p>覆盖赛题 2.1 材料要求中的项目介绍、技术架构、安装运行、环境配置、测试与部署；技术文档 2.3 要求的全部章节。</p></div>
     <div class="card"><h4>数据口径</h4><p>所有数字来自演示库实时接口与 pytest 结果，未使用估算值；截图均来自本机运行实例。</p></div>
   </div>
-  <div class="foot"><span>科研小助手 Agent · 技术文档</span><span class="no">Research Copilot v1.0</span></div>
+  <div class="foot"><span>科研小助手 Agent · 技术文档</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P3 项目概述 ================= -->
@@ -162,15 +163,16 @@
   <h3>1.3 提交信息速览</h3>
   <table class="tbl">
     <tr><th style="width:24%">提交项</th><th>内容</th><th style="width:22%">状态</th></tr>
-    <tr><td>代码仓库</td><td>GitHub：<span class="em">github.com/zyt88888/research-copilot</span>，保留完整提交历史</td><td>仓库与历史</td></tr>
-    <tr><td>README</td><td>项目介绍、技术架构、安装运行、API、评测、局限与团队信息</td><td>已提供</td></tr>
+    <tr><td>代码仓库</td><td>GitHub / Gitee 公开仓库，地址见 README 头部；本地保留完整提交历史</td><td>地址待填</td></tr>
+    <tr><td>README</td><td>项目介绍、技术架构、安装运行、API、评测、局限与团队信息（个人赛实名）</td><td>已提供</td></tr>
+    <tr><td>参赛信息</td><td>个人赛；参赛者 <span class="em">张郁婷</span>；指导教师 <span class="em">刘天强</span></td><td>已提供</td></tr>
     <tr><td>环境配置</td><td><code>backend/.env.example</code> + <code>requirements.txt</code> + <code>package.json</code></td><td>模板不含 Key</td></tr>
-    <tr><td>演示数据</td><td><code>data/app.db</code> + 25 个 PDF（含扫描件、版本对与演示输入）</td><td>随包提供</td></tr>
-    <tr><td>演示视频</td><td>6 分 14 秒、1920×1080、MP4，普通话讲解并配中文字幕</td><td>已完成</td></tr>
-    <tr><td>技术文档</td><td>本 PDF，23 页，图文并茂</td><td>已生成</td></tr>
+    <tr><td>演示数据</td><td><code>data/demo/app.db</code> + 25 个 PDF（含扫描件、版本对与演示输入）</td><td>随包提供</td></tr>
+    <tr><td>演示视频</td><td>5–8 分钟、≥1920×1080、MP4；分镜脚本与讲解词见 <code>docs/demo-video-script.md</code></td><td>脚本就绪 / 成片待录制</td></tr>
+    <tr><td>技术文档</td><td>本 PDF，v1.1，25 页，图文并茂</td><td>已生成</td></tr>
   </table>
   <div class="note">说明：提交材料包含源码、完整环境配置模板、演示数据、技术文档与演示视频。密钥只通过部署环境注入，不包含任何真实 Key。</div>
-  <div class="foot"><span>01 项目概述</span><span class="no">P3</span></div>
+  <div class="foot"><span>01 项目概述</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P4 需求分析 1 ================= -->
@@ -223,7 +225,7 @@
     </tr>
   </table>
   <div class="callout"><span class="label">评审看点</span>表中每一行都能在系统里真实操作，不存在「只写文档、没有入口」的功能；每个模块至少有一个独立页面与一组 API。</div>
-  <div class="foot"><span>02 需求分析</span><span class="no">P4</span></div>
+  <div class="foot"><span>02 需求分析</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P5 需求分析 2 ================= -->
@@ -252,7 +254,7 @@
     <li><b>输出</b>：问答答案与证据、中文译文、Markdown/HTML/原版 PDF、引用图谱、领域综述、论文框架与图表代码。</li>
     <li><b>不做</b>：不代替作者做实验、不生成虚假数据、不伪造参考文献；附录不单独打标，若解析出附录标题会进入标题树。</li>
   </ul>
-  <div class="foot"><span>02 需求分析</span><span class="no">P5</span></div>
+  <div class="foot"><span>02 需求分析</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P6 架构图 ================= -->
@@ -324,7 +326,7 @@
     <div class="card"><h4>证据优先</h4><p>所有 AI 能力先取证据再生成；证据不存在时宁可拒答，也不让模型自由发挥。</p></div>
     <div class="card"><h4>降级可用</h4><p>每个外部依赖都有本地替代；任何一环失败只降低效果，不中断主流程。</p></div>
   </div>
-  <div class="foot"><span>03 系统架构设计</span><span class="no">P6</span></div>
+  <div class="foot"><span>03 系统架构设计</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P7 数据模型与链路 ================= -->
@@ -340,6 +342,17 @@
     <tr><td>graph_cache</td><td>version / payload</td><td>图谱按 graph_version 缓存，论文增删自动失效</td></tr>
     <tr><td>feedback / track_runs</td><td>user_id / paper_id / vote / created_at</td><td>追踪推荐反馈与定时任务租约</td></tr>
   </table>
+  <h3>3.2.1 数据库层分页与分类 <span class="tag opt">数据库层</span><span class="tag ux">工程优化</span></h3>
+  <p>文库列表的<b>分页与分类全部在 SQLite 查询层完成</b>，前端不拉取全量数据在内存里过滤。这一设计既是大赛「数据库层分页分类」的直接落地，也是长列表渲染性能与内存优化的基础。</p>
+  <table class="tbl">
+    <tr><th style="width:24%">机制</th><th>实现</th></tr>
+    <tr><td>两级分类字段</td><td><code>papers.category</code>（一级学科，12 个）+ <code>papers.subcategory</code>（二级方向，60+ 个），上传时自动分类，支持手动覆盖与一键重识别；<code>category_source</code> 区分 rule / llm / manual。</td></tr>
+    <tr><td>过滤条件下推</td><td><code>WHERE p.user_id = ? AND p.category = ? AND p.subcategory = ?</code> 直接下推到 SQL；非法分类 key 当「未选」处理，不会误返回空集；关键词搜索走 <code>LOWER(title/authors) LIKE</code>。</td></tr>
+    <tr><td>游标分页</td><td><code>LIMIT ? OFFSET ?</code>，limit 上限 100；总数用 <code>COUNT(*) OVER()</code> 与数据一次往返取出，空结果集时单独补一次 COUNT；返回 <code>next_cursor</code> 供前端「加载更多」。</td></tr>
+    <tr><td>复合索引</td><td><code>idx_papers_user_created(user_id, created_at)</code>、<code>idx_papers_user_category</code>、<code>idx_papers_user_cat_sub</code> 覆盖「用户 + 分类 + 排序」的常见组合，避免全表扫描。</td></tr>
+    <tr><td>瘦字段 + 缓存</td><td>列表只回 9 个字段（不含摘要/正文/目录），单篇展开才调 <code>/summary</code>；列表结果按「参数组合」分桶缓存并 gzip 压缩，重复翻页近乎零成本。</td></tr>
+  </table>
+  <p class="small">效果：即使文库增长到数千篇，首屏也只传输一页数据；分类切换、关键词搜索、翻页三者可自由组合，全部由数据库承担过滤与计数。</p>
   <h3>3.3 关键链路</h3>
   <h4>① 入库链路</h4>
   <p>上传 → 计算 MinHash 指纹 → 判重（同版本 / arXiv 家族新版本）→ PyMuPDF 解析（双栏、字号、表格、公式、图注）→ 无文本层页面 OCR → 切片落库 → 异步补全 arXiv 元数据 → 建立引用与向量索引。</p>
@@ -369,7 +382,7 @@
     <div class="card"><h4>容器</h4><p><code>research-copilot-backend</code>（8000，健康检查 <code>/api/health</code>）与 <code>research-copilot-web</code>（3000），web 等 backend healthy 后启动。</p></div>
     <div class="card"><h4>持久化</h4><p><code>./data</code> 挂载到 <code>/app/data</code>：SQLite、原始 PDF、图表裁切缓存；重建容器不丢数据。</p></div>
   </div>
-  <div class="foot"><span>03 系统架构设计</span><span class="no">P7</span></div>
+  <div class="foot"><span>03 系统架构设计</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P8 AI 选型 ================= -->
@@ -387,7 +400,7 @@
     <tr><td>Agent</td><td><b>自研 JSON 规划 + SSE</b></td><td>工具选择、参数、观察结果全部可见；可按「工具 + 关键参数」去重；执行历史可回放，适合答辩讲清每一步。</td><td>LangChain：抽象层厚，事件流与去重不易讲透。</td></tr>
   </table>
   <div class="callout ai"><span class="label">选型原则</span>不是「用最新最大的模型」，而是<b>在评审环境里稳定可复现</b>：所有外部依赖都必须有离线替代，所有 AI 输出都必须能回到原文证据。</div>
-  <div class="foot"><span>04 AI 技术方案</span><span class="no">P8</span></div>
+  <div class="foot"><span>04 AI 技术方案</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P9 AI 集成 ================= -->
@@ -408,7 +421,7 @@
   <h4>⑤ 翻译的占位符协议</h4>
   <p>译前把 <code>$...$</code> 公式、<code>[12]</code> 引用、URL、代码块替换为不可翻译占位符，译后还原。这样中→英与英→中都不会破坏 LaTeX 与引用编号；离线时直接返回明确提示，<b>不输出伪译文</b>。</p>
   <div class="callout int"><span class="label">集成边界</span>模型只做「语言组织」，不做「事实来源」。论文解析、检索、引用匹配、图谱、评分全部由确定性代码完成，模型无法绕过证据层直接编造。</div>
-  <div class="foot"><span>04 AI 技术方案</span><span class="no">P9</span></div>
+  <div class="foot"><span>04 AI 技术方案</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P10 优化策略 ================= -->
@@ -433,7 +446,7 @@
     <div class="card"><h4>离线不装懂</h4><p>翻译无在线模型时返回明确提示；问答降级为抽取式摘要并标注模式；OCR 失败标记 needs_ocr 而不是编造文本。</p></div>
   </div>
   <div class="callout opt"><span class="label">可复现</span>检索指标由 <code>backend/scripts/bench_retrieval.py</code> 跑 20 条冒烟查询得到；Agent 指标由 <code>bench_agent.py</code> 跑 10 个固定任务得到（成功率 10/10，平均 1.4 步、23.7 秒）。</div>
-  <div class="foot"><span>04 AI 技术方案</span><span class="no">P10</span></div>
+  <div class="foot"><span>04 AI 技术方案</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P11 模块一 ================= -->
@@ -453,7 +466,7 @@
     <li><b>图表呈现</b>：<code>GET /papers/{id}/figures</code> 列出图号 / 页码 / 图注；阅读器按图注块懒加载 <code>/figures/{n}/image</code>，PyMuPDF 2× 裁切并落盘缓存；图表接口禁用 OCR，避免内存峰值。</li>
   </ul>
   <div class="callout proof"><span class="label">实测</span>FlashAttention 自动抽取到 <code>Department of Computer Science, Stanford University</code> 与 <code>University at Buffalo, SUNY</code>；Chain-of-Thought 抽取到 <code>Google Research, Brain Team</code>；图表接口 3 张图均返回 <code>image/png</code>（57–79KB），后端保持 healthy。</div>
-  <div class="foot"><span>05 核心功能实现 · 模块一</span><span class="no">P11</span></div>
+  <div class="foot"><span>05 核心功能实现 · 模块一</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P12 模块二 ================= -->
@@ -467,7 +480,7 @@
   <h4>跨文献对比</h4>
   <p>选定多篇论文后，按「核心方法 / 参数规模 / 实验结论 / 继承与抛弃关系」分维度对比；在线 LLM 只依据检索证据并标注 <code>[S#]</code>，要求指出承接、改进、被替换的设计及参数量/上下文长度演化；无 LLM 时退回逐篇证据卡片，仍可读。版本比对页同时展示正文重合度、章节增删与关键词差异。</p>
   <div class="callout"><span class="label">评审看点</span>故意问「这篇论文的代码开源在哪个 GitHub 仓库？」这类库内没有的问题，系统会拒答，而不是编一个仓库地址。这是抗幻觉最直观的演示。</div>
-  <div class="foot"><span>05 核心功能实现 · 模块二</span><span class="no">P12</span></div>
+  <div class="foot"><span>05 核心功能实现 · 模块二</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P13 模块三 ================= -->
@@ -482,7 +495,7 @@
   <h4>导出</h4>
   <p>支持 Markdown / HTML（可附加已缓存中文译文）与原版 PDF 下载。导出只使用已落库的真实切片与译文，不重新生成内容；Markdown 转义 HTML 特殊字符，避免注入。</p>
   <div class="callout proof"><span class="label">实测</span>左右对照同步滚动：左栏滚动 2595px，右栏同步 500px（比例一致）；正文点击 [12] 可跳转并高亮，条目「↩ 正文」可跳回。</div>
-  <div class="foot"><span>05 核心功能实现 · 模块三</span><span class="no">P13</span></div>
+  <div class="foot"><span>05 核心功能实现 · 模块三</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P14 模块四 ================= -->
@@ -497,7 +510,7 @@
     <tr><td>反馈重排</td><td>点赞/踩写入 <code>feedback</code> 表，按用户画像重排；多用户互不影响。</td><td>推荐列表按反馈变化</td></tr>
   </table>
   <div class="callout"><span class="label">设计意图</span>把「参考文献」从静态列表变成可决策的数据：哪些必须读、哪些只是凑数、哪些值得下载入库，都能给出分档与理由。</div>
-  <div class="foot"><span>05 核心功能实现 · 模块四</span><span class="no">P14</span></div>
+  <div class="foot"><span>05 核心功能实现 · 模块四</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P15 模块五 ================= -->
@@ -515,7 +528,7 @@
     <li>离线：确定性抽取式模板（时间脉络 / 核心工作 / 主题词 / 开放问题），参考文献仍为库内真实条目。</li>
   </ul>
   <div class="callout innov"><span class="label">创新</span>综述不是「让模型写一篇」，而是「先构图、再排序、后写作」：引用集合在生成前就已确定，模型只负责组织语言，因此不会出现看似合理但不存在的文献。</div>
-  <div class="foot"><span>05 核心功能实现 · 模块五</span><span class="no">P15</span></div>
+  <div class="foot"><span>05 核心功能实现 · 模块五</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P16 模块六 ================= -->
@@ -530,7 +543,7 @@
     <tr><td>学术英译</td><td>中→英；支持粘贴中文或载入库内论文摘要；公式/引用/URL 占位符保护。</td><td>无在线模型时明确提示，不输出假译文</td></tr>
   </table>
   <div class="callout int"><span class="label">集成细节</span>Copilot 的每个子能力都是独立接口（<code>/api/copilot/outline</code>、<code>/diagram</code>、<code>/csv</code> 与 <code>/api/translate</code>），前端只做参数编排；因此同一能力可被 Agent 作为工具复用。</div>
-  <div class="foot"><span>05 核心功能实现 · 模块六</span><span class="no">P16</span></div>
+  <div class="foot"><span>05 核心功能实现 · 模块六</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P17 Agent ================= -->
@@ -546,7 +559,7 @@
   <h4>为什么不是「一次性回答」</h4>
   <p>Agent 先输出计划，再根据工具返回决定下一步；例如「总结创新点并列出研究方向」会走：<code>answer_question</code> → <code>future_work</code> → <code>final</code>。这样每一步都有可核查的中间证据，而不是让模型凭记忆写一段。</p>
   <div class="callout proof"><span class="label">实测</span>10 个固定任务成功率 10/10；平均 1.4 步、23.7 秒；8/10 任务最终结论带页码引用。Docker 环境首字节 0.287s，56 个事件分块完整。</div>
-  <div class="foot"><span>05 核心功能实现 · Agent</span><span class="no">P17</span></div>
+  <div class="foot"><span>05 核心功能实现 · Agent</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P18 测试 ================= -->
@@ -578,7 +591,7 @@
     <tr><td>图表理解</td><td>裁剪原图 57–79KB PNG + 图内 OCR 文本</td><td><code>GET /api/figures/{id}/{n}</code></td></tr>
     <tr><td>Agent</td><td>10/10；平均 1.4 步 / 23.7s；8/10 带页码引用</td><td><code>bench_agent.py</code></td></tr>
   </table>
-  <div class="foot"><span>06 测试与部署</span><span class="no">P18</span></div>
+  <div class="foot"><span>06 测试与部署</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P19 部署与安全 ================= -->
@@ -600,7 +613,7 @@
     <tr><td>输出注入</td><td>Markdown 导出转义 HTML；前端渲染不使用 <code>dangerouslySetInnerHTML</code> 处理用户内容。</td></tr>
   </table>
   <div class="note">GitHub 仓库保留完整提交历史；环境配置仅提供空白模板，密钥由部署环境注入，演示数据与 PDF 路径均可跨机器解析。</div>
-  <div class="foot"><span>06 测试与部署</span><span class="no">P19</span></div>
+  <div class="foot"><span>06 测试与部署</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P20 创新点 技术 ================= -->
@@ -615,9 +628,10 @@
     <div class="card"><h4><span class="tag innov">T5</span>语义去重与版本结构化</h4><p>MinHash 判定同版本，arXiv 同底号不同版本给出正文重合度、章节增删与关键词差异，而不是简单拒绝上传。</p></div>
     <div class="card"><h4><span class="tag innov">T6</span>可审计 Agent</h4><p>自研 JSON 规划 + SSE 事件流 + 工具调用语义去重 + 执行落库回放；每一步「为什么调这个工具」都可解释。</p></div>
     <div class="card"><h4><span class="tag innov">T7</span>多模态图表理解</h4><p>图注定位 → bbox 裁切 → 图内 OCR → 仅依据图注/同页正文/OCR 作答；阅读器内联图与问答图共用裁切缓存。</p></div>
+    <div class="card"><h4><span class="tag opt">T8</span>数据库层分页分类</h4><p>分页、两级分类、关键词搜索三者下推到 SQL，复合索引覆盖常见组合；瘦字段 + 游标 + 分桶缓存，数千篇文库首屏只传一页。</p></div>
   </div>
   <div class="callout innov"><span class="label">技术差异</span>大多数参赛作品停留在「调模型 + 向量库」；本项目的技术重心在<b>证据层与校验层</b>：先把 PDF 变成可定位的结构化证据，再让模型在证据内工作，最后对输出做硬校验。</div>
-  <div class="foot"><span>07 创新点</span><span class="no">P20</span></div>
+  <div class="foot"><span>07 创新点</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P21 创新点 应用 ================= -->
@@ -645,7 +659,7 @@
     <tr><td>数据</td><td>文档需上传到第三方</td><td>本地存储，只发送检索命中的片段</td></tr>
   </table>
   <div class="callout ai"><span class="label">一句话总结</span>把大模型从「知道很多」变成「只能依据你的文献说话」，并且每句话都能被检查。</div>
-  <div class="foot"><span>07 创新点</span><span class="no">P21</span></div>
+  <div class="foot"><span>07 创新点</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P22 总结 ================= -->
@@ -656,7 +670,9 @@
     <li>赛题六个模块 + Agent 闭环全部落地，均有页面入口、API 与自动化测试，不存在占位功能。</li>
     <li>演示库 23 篇 / 8,527 切片 / 1,139 条参考文献 / 796 条译文；117 条自动化测试全部通过。</li>
     <li>检索、图谱、Agent、引用含金量等关键指标均有可复现脚本与实测数据。</li>
-    <li>源码、README、技术文档、评分映射、演示视频、环境配置模板与演示数据齐备。</li>
+    <li>数据库层分页 + 两级分类 + 关键词搜索三者下推 SQL，复合索引覆盖，瘦字段 + 游标 + 分桶缓存。</li>
+    <li>用户体系与数据隔离（12 类越权防护清单）、两级分类体系、扫码登录与全链路安全加固均已落地。</li>
+    <li>源码、README、技术文档、演示视频脚本、环境配置模板与演示数据齐备。</li>
   </ul>
   <h3>8.2 已知局限</h3>
   <table class="tbl">
@@ -665,25 +681,27 @@
     <tr><td>极端版式</td><td>少量双栏 PDF 会出现单词粘连（如 otherstrategies），阅读页可对照原文核对。</td></tr>
     <tr><td>评测集规模</td><td>检索 20 条、Agent 10 条为自建小集；已支持 BEIR 风格 qrels，可换公开数据集。</td></tr>
     <tr><td>机构与附录</td><td>机构从首页作者区抽取，预印本本身未写机构时留空；附录未单独打标，若解析出标题会进标题树。</td></tr>
-    <tr><td>部署形态</td><td>当前提供本机 Docker 一键部署与离线演示；公网多用户部署属于后续扩展方向。</td></tr>
+    <tr><td>部署形态</td><td>提供本机 Docker 一键部署、离线演示与公网多用户部署；注册/登录与数据隔离已上线。</td></tr>
   </table>
   <h3>8.3 后续计划</h3>
   <div class="grid3">
     <div class="card"><h4>格式扩展</h4><p>支持 LaTeX 源码、Word、HTML 论文；公式转 MathML 便于复制。</p></div>
     <div class="card"><h4>评测扩展</h4><p>接入 BEIR / SciFact 等公开检索与事实核查数据集，做横向对比。</p></div>
-    <div class="card"><h4>协作与部署</h4><p>多用户空间、团队共享库；提供公网部署模板与对象存储方案。</p></div>
+    <div class="card"><h4>协作与部署</h4><p>用户体系与数据隔离已落地；下一步是团队共享库与对象存储方案。</p></div>
   </div>
-  <div class="callout proof" style="margin-top:6mm"><span class="label">交付清单</span>代码仓库与完整提交历史 + README + 23 页技术文档 PDF + 6 分 14 秒 1080p 演示视频与中文字幕 + 环境配置模板 + 演示数据（app.db 与 25 个 PDF）+ 自动化测试。</div>
-  <div class="foot"><span>08 总结与展望</span><span class="no">P22</span></div>
+  <div class="callout proof" style="margin-top:6mm"><span class="label">交付清单</span>代码仓库与完整提交历史 + README + 本技术文档 PDF（≤30 页）+ 演示视频脚本（5–8 分钟分镜与讲解词，成片按脚本录制）+ 环境配置模板 + 演示数据 + 自动化测试。<b>个人赛：参赛者张郁婷，指导教师刘天强</b>（见 README §12）。</div>
+  <div class="foot"><span>08 总结与展望</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 <!-- ================= P23 附录 ================= -->
 <section class="sheet">
   <h2>附录</h2>
   <h3>A. 主要 API（节选）</h3>
-  <table class="tbl">
+  <table class="tbl" style="font-size:7.8pt">
     <tr><th style="width:36%">接口</th><th>说明</th></tr>
-    <tr><td><code>GET/POST /api/papers</code></td><td>列表 / 上传（解析、去重、索引）</td></tr>
+    <tr><td><code>GET/POST /api/papers</code></td><td>列表 / 上传。列表支持 <code>q / category / subcategory / cursor / limit</code>，分页与分类在数据库层完成，返回 <code>total / next_cursor</code>。</td></tr>
+    <tr><td><code>GET /api/papers/categories</code></td><td>返回两级分类目录（12 学科 + 60+ 方向），供前端筛选条渲染。</td></tr>
+    <tr><td><code>PATCH /api/papers/{id}/category</code><br><code>POST /api/papers/{id}/reclassify</code></td><td>手动指定分类 / 一键重新识别（不覆盖手动结果）。</td></tr>
     <tr><td><code>GET /api/papers/{id}/chunks</code></td><td>阅读器分页切片（含 bbox）</td></tr>
     <tr><td><code>GET /api/papers/{id}/figures</code><br><code>GET /api/papers/{id}/figures/{n}/image</code></td><td>图表列表 / 按需裁切 PNG（内联展示禁用 OCR）</td></tr>
     <tr><td><code>GET /api/papers/{id}/export</code></td><td>Markdown / HTML 导出（可附中文译文）</td></tr>
@@ -713,8 +731,8 @@
   </div>
   <h3>C. 截图索引</h3>
   <p class="small">01 文库 · 02 问答 · 03 阅读器 · 04 图谱 · 05 Copilot · 06 Agent · 06b 执行历史 · 07 版本比对 · 08 arXiv · 09 Python 沙箱 · 10 学术洞察 · 11 图表理解 · 12 移动端 · 13 双源检索 · 14 机构信息 · 15 内联图表。全部位于 <code>docs/screenshots/</code>。</p>
-  <div class="note">本技术文档共 23 页，满足赛题「PDF，不超过 30 页」要求。</div>
-  <div class="foot"><span>附录</span><span class="no">P23</span></div>
+  <div class="note">本技术文档满足赛题「PDF，不超过 30 页」要求；实际页数见生成 PDF 的页码。v1.1 相对 v1.0 更新：数据库层分页与分类、用户体系与数据隔离、两级分类、扫码登录、演示视频脚本及个人赛实名信息（参赛者张郁婷、指导教师刘天强）。</div>
+  <div class="foot"><span>附录</span><span class="no">Research Copilot v1.1</span></div>
 </section>
 
 </body>

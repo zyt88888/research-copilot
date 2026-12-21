@@ -15,7 +15,7 @@ body:has(.confirm-shell) main {
   place-items: center;
   padding: 24px 16px;
   background:
-    radial-gradient(900px 420px at 50% -10%, rgba(99, 102, 241, 0.14), transparent 62%),
+    radial-gradient(900px 420px at 50% -10%, rgba(232, 144, 118, 0.18), transparent 62%),
     #f8fafc;
 }
 
@@ -35,7 +35,7 @@ body:has(.confirm-shell) main {
   margin: 0 auto 14px;
   display: grid; place-items: center;
   border-radius: 15px;
-  background: rgba(99, 102, 241, 0.1);
+  background: rgba(232, 144, 118, 0.12);
   font-size: 24px;
 }
 .confirm-icon.ok { background: rgba(16, 185, 129, 0.12); color: var(--ok); }
@@ -92,7 +92,7 @@ body:has(.confirm-shell) main {
 .confirm-card input:focus {
   outline: none;
   border-color: var(--brand-light);
-  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.14);
+  box-shadow: 0 0 0 3px rgba(232, 144, 118, 0.18);
 }
 
 .confirm-msg {
@@ -110,7 +110,7 @@ body:has(.confirm-shell) main {
   margin: -6px 0 16px;
   padding: 9px 12px;
   border-radius: var(--r-sm);
-  background: rgba(99, 102, 241, 0.08);
+  background: rgba(232, 144, 118, 0.1);
   color: var(--ink-2);
   font-size: 12.5px;
   line-height: 1.7;

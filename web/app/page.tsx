@@ -4,10 +4,11 @@ import { apiFetch, apiJson, errorMessage, errorAdvice, subscribeJobEvents } from
 import { caps } from "../lib/compat";
 import ConfirmDanger from "../components/ConfirmDanger";
 import CategoryBadge from "../components/CategoryBadge";
+import CategoryEditor from "../components/CategoryEditor";
+import { PencilIcon, SparkIcon, TagIcon } from "../components/icons";
 import CategoryBar from "../components/library/CategoryBar";
 import PaperCard from "../components/library/PaperCard";
 import MaintenancePanel, { type CacheKind } from "../components/library/MaintenancePanel";
-import { DISCIPLINES } from "../lib/taxonomy";
 import { listPapers, statusLabel, type Paper } from "../lib/library";
 import { forgetCovers } from "../lib/covers";
 import { useEffect, useState, useRef } from "react";
@@ -26,6 +27,7 @@ export default function LibraryPage() {
   // 二级方向：只在一级学科选中且该学科有方向时才有意义
   const [subcategory, setSubcategory] = useState<string>("");
   const [expanded, setExpanded] = useState<string | null>(null);   // accordion：同时只开一行
+  const [editCat, setEditCat] = useState<string | null>(null);     // 正在编辑分类的论文 id
   const [summaries, setSummaries] = useState<Record<string, Paper>>({});
   const [loadingMore, setLoadingMore] = useState(false);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
@@ -39,6 +41,16 @@ export default function LibraryPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [uploadErr, setUploadErr] = useState<string | null>(null);
   const [uploadDone, setUploadDone] = useState<string | null>(null);  // 完成提示
+  const [uploadNotice, setUploadNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const jobStatusSeen = useRef<Record<string, string>>({});
+  // 任务真实经过时间：前端按 Date.now 每秒自算，不用估算值冒充。
+  // key 为 job_id，value 为首次见到该任务的时间戳（毫秒）。
+  const jobSeenAt = useRef<Record<string, number>>({});
+  const [nowTick, setNowTick] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
   // 派生缓存清理：两步确认，translate/figure/thumb 三类
   const [dup, setDup] = useState<any>(null);
   const [diff, setDiff] = useState<any>(null);
@@ -181,8 +193,9 @@ export default function LibraryPage() {
 
   // 展开行：同一时间只开一篇（accordion），展开时才请求封面与摘要
   async function toggleExpand(p: Paper) {
-    if (expanded === p.id) { setExpanded(null); return; }
+    if (expanded === p.id) { setExpanded(null); setEditCat(null); return; }
     setExpanded(p.id);
+    setEditCat(null);
     if (summaries[p.id]) return;
     try {
       const s = await apiJson<Paper>(`/api/papers/${p.id}/summary`);
@@ -215,6 +228,23 @@ export default function LibraryPage() {
       setPapers(list => list.map(p => p.id === id
         ? { ...p, category: prev, subcategory: prevSub } : p));
       setToast(`分类保存失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  async function reclassify(id: string) {
+    try {
+      const r = await apiFetch(`/api/papers/${id}/reclassify`, { method: "POST" });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({} as any));
+        throw new Error(j.detail || `HTTP ${r.status}`);
+      }
+      const j = await r.json();
+      setToast(j.applied
+        ? `已重新识别：${j.category}${j.subcategory ? " · " + j.subcategory : ""}（${j.reason}）`
+        : "该论文的分类由你手动指定，已保留，未自动覆盖");
+      await refresh(true);
+    } catch (e) {
+      setToast(`识别失败：${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -404,6 +434,10 @@ export default function LibraryPage() {
     setUploadDone(`已受理 ${accepted} 个上传任务，可在上方「处理中」查看进度` +
       (failures.length ? `；失败 ${failures.length} 个` : ""));
     if (failures.length) setUploadErr(failures.slice(0, 5).join("；"));
+    setUploadNotice({ kind: failures.length ? "err" : "ok",
+      text: failures.length
+        ? `上传完成：成功 ${accepted} 个，失败 ${failures.length} 个。${failures.slice(0, 2).join("；")}`
+        : `✓ 成功上传 ${accepted} 篇论文，正在后台解析，完成后会再次提示` });
     setUploading(false);
     setTimeout(() => setUploadDone(null), 12000);
   }
@@ -420,6 +454,7 @@ export default function LibraryPage() {
       const j = await apiJson<any>("/api/papers/upload", { method: "POST", body: fd });
       if (j.status === "ok") {
         setUploadDone(`✓ 已入库：${j.title?.slice(0, 50)}（${j.num_pages} 页，${j.refs_count} 条参考文献）`);
+        setUploadNotice({ kind: "ok", text: `✓ 已入库：${j.title?.slice(0, 50)}（${j.num_pages} 页，自动分类：${j.category || "已识别"}）` });
         await refresh(true);
         return;
       }
@@ -429,41 +464,86 @@ export default function LibraryPage() {
         stage: "上传成功，等待解析", progress: 0, pages_done: 0, pages_total: 0,
         elapsed: 0, error_code: null }, ...js]);
       setUploadDone(`✓ ${files[0].name} 已受理，任务在上方「处理中」自己跑，可离开页面`);
+      setUploadNotice({ kind: "ok", text: `✓ ${files[0].name} 上传成功，正在后台解析；完成后会再次提示` });
       setTimeout(() => setUploadDone(null), 6000);
     } catch (e) {
       setUploadErr(errorMessage(e));
+      setUploadNotice({ kind: "err", text: `✗ ${files[0].name} 上传失败：${errorMessage(e)}` });
     } finally { setUploading(false); }
   }
 
-  // 重复文献确认：同 arXiv family 让用户选「覆盖 / 并存 / 不入库」，
-  // 落库复用后台已完成的解析结果（commit），不再重新解析。
-  async function resolveDuplicate(jobId: string | undefined, d: any, diff: any) {
-    setDup({ duplicate: d, version_diff: diff, suggestion: d?.suggestion });
+  // 重复文献确认：同 arXiv family 让用户选「覆盖 / 并存 / 不入库」。
+  // 用页面内真实按钮（不再用浏览器 confirm——沙箱/无头环境会被拦截，用户看不到按钮）。
+  function resolveDuplicate(jobId: string | undefined, d: any, diff: any) {
+    setDup({ duplicate: d, version_diff: diff, suggestion: d?.suggestion, jobId });
     setDiff(diff);
-    if (!d?.same_arxiv_family) { await refresh(true); return; }
-    const isSameVer = (d.incoming_version || 0) <= (d.existing_version || 0);
-    const head = isSameVer
-      ? `库中已有 arXiv ${d.arxiv_id} v${d.existing_version}，这与它是同一版本（相似度 ${Math.round((d.similarity || 0) * 100)}%）。要用这份文件覆盖旧记录吗？`
-      : `检测到 arXiv ${d.arxiv_id} 的更新版本 v${d.incoming_version}（库中现有 v${d.existing_version}）。要用新版覆盖旧版吗？`;
-    const overwrite = await confirm(`${head}\n点确定=覆盖旧记录，点取消=保留旧记录`);
-    const fd = new FormData();
-    if (overwrite) {
-      fd.append("overwrite_id", d.paper_id);
-    } else {
-      const keepBoth = await confirm(
-        `要把这一份也作为独立条目并存吗？\n点确定=并存（可在版本比对里对比），点取消=不入库`);
-      if (!keepBoth) { await refresh(true); return; }
-      fd.append("force", "true");
-    }
-    if (!jobId) throw new Error("任务已过期，请重新上传该文件");
-    const r = await fetch(`${apiBase()}/api/papers/jobs/${jobId}/commit`,
-      { method: "POST", body: fd });
-    if (!r.ok) throw new Error(`入库失败（HTTP ${r.status}）`);
-    await refresh(true);
   }
+
+  /** 用户对重复论文做出决策：overwrite / keep / skip。 */
+  async function decideDuplicate(action: "overwrite" | "keep" | "skip") {
+    const d = dup?.duplicate;
+    const jobId = dup?.jobId;
+    if (action === "skip") {
+      // 不入库：保留旧记录，仅清掉任务提示
+      if (jobId) await apiFetch(`/api/jobs/${jobId}`, { method: "DELETE" }).catch(() => null);
+      setDup(null); setDiff(null);
+      setJobs(js => js.filter(j => j.job_id !== jobId));
+      setUploadNotice({ kind: "ok", text: "已保留库内原有论文，本次上传未入库" });
+      await refresh(true);
+      return;
+    }
+    if (!jobId) { setUploadErr("任务已过期，请重新上传该文件"); return; }
+    const fd = new FormData();
+    if (action === "overwrite") fd.append("overwrite_id", d?.paper_id || "");
+    else fd.append("force", "true");
+    try {
+      const r = await fetch(`${apiBase()}/api/papers/jobs/${jobId}/commit`,
+        { method: "POST", body: fd });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error(j.detail || `入库失败（HTTP ${r.status}）`);
+      }
+      setDup(null); setDiff(null);
+      setJobs(js => js.filter(j => j.job_id !== jobId));
+      setUploadNotice({ kind: "ok", text: action === "overwrite"
+        ? "✓ 已用新文件覆盖库内旧记录" : "✓ 已并存入库，可在版本比对中对比" });
+      await refresh(true);
+    } catch (e) {
+      setUploadErr(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  // 任务终态也要给出可见提示：用户可能早就离开上传区，成功/失败都要能看见
+  useEffect(() => {
+    for (const j of jobs) {
+      const prev = jobStatusSeen.current[j.job_id];
+      jobStatusSeen.current[j.job_id] = j.status;
+      if (prev === j.status) continue;
+      if (j.status === "done") {
+        setUploadNotice({ kind: "ok", text: `✓ ${j.filename || "论文"} 解析完成，已加入文库` });
+      } else if (j.status === "failed") {
+        setUploadNotice({ kind: "err",
+          text: `✗ ${j.filename || "论文"} 上传失败：${j.error || j.error_code || "未知错误"}` });
+      }
+    }
+  }, [jobs]);
 
   return (
     <div className="grid">
+      {uploadNotice && (
+        <div role={uploadNotice.kind === "err" ? "alert" : "status"}
+          style={{ position: "fixed", right: 18, top: 64, zIndex: 90, maxWidth: 420,
+            padding: "12px 14px", borderRadius: 10, boxShadow: "0 12px 30px rgba(15,23,42,.18)",
+            background: uploadNotice.kind === "err" ? "#fef2f2" : "#ecfdf5",
+            border: `1px solid ${uploadNotice.kind === "err" ? "#fecaca" : "#a7f3d0"}`,
+            color: uploadNotice.kind === "err" ? "#b91c1c" : "#047857",
+            fontSize: 13, lineHeight: 1.6 }}>
+          {uploadNotice.text}
+          <button type="button" aria-label="关闭提示" onClick={() => setUploadNotice(null)}
+            style={{ marginLeft: 12, border: 0, background: "transparent",
+              color: "inherit", cursor: "pointer", fontWeight: 700 }}>✕</button>
+        </div>
+      )}
       {toast && (
         <div role="status" style={{ padding: 10, borderRadius: 8, background: "#ecfdf5",
           border: "1px solid #a7f3d0", color: "#047857", fontSize: 13 }}>{toast}</div>
@@ -488,6 +568,11 @@ export default function LibraryPage() {
             <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
               {jobs.map(j => {
                 const active = ["queued", "running", "parsing"].includes(j.status);
+                if (!jobSeenAt.current[j.job_id]) jobSeenAt.current[j.job_id] = Date.now();
+                // 真实经过时间：结束时间优先（后端 finished_at），否则用本地时钟此刻。
+                const elapsedReal = j.finished_at
+                  ? (new Date(j.finished_at).getTime() - jobSeenAt.current[j.job_id]) / 1000
+                  : (nowTick - jobSeenAt.current[j.job_id]) / 1000;
                 const label = j.status === "done" ? "已完成" : j.status === "duplicate"
                   ? "检测到重复，等待确认" : j.status === "failed" ? "解析失败"
                   : j.status === "canceled" ? "已取消" : j.stage || "等待解析";
@@ -501,8 +586,7 @@ export default function LibraryPage() {
                         {active && j.stage_total > 0 && j.stage_index > 0 &&
                           ` · 步骤 ${j.stage_index}/${j.stage_total}`}
                         {j.pages_total > 0 && ` · ${j.pages_done}/${j.pages_total} 页`}
-                        {j.elapsed != null && ` · ${j.elapsed}s`}
-                        {active && j.eta_seconds != null && ` · 预计还需 ${j.eta_seconds}s`}
+                        <span title="从任务出现在列表起，按本地时钟真实计时"> · 已用 {Math.max(0, elapsedReal).toFixed(0)}s</span>
                       </span>
                       <span className="row" style={{ gap: 6 }}>
                         {active && (
@@ -516,7 +600,7 @@ export default function LibraryPage() {
                       </span>
                     </div>
                     {active && (
-                      <div style={{ height: 5, borderRadius: 99, background: "#eef2ff",
+                      <div style={{ height: 5, borderRadius: 99, background: "#fdf0ea",
                         marginTop: 6, overflow: "hidden" }}>
                         <div style={{ height: "100%", width: `${Math.min(100, j.progress || 0)}%`,
                           background: "var(--brand-grad, var(--brand))", transition: "width .3s" }} />
@@ -541,7 +625,7 @@ export default function LibraryPage() {
         </section>
       )}
 
-      <section className="card">
+      <section className="card" data-tour="upload">
         <h2 style={{ marginTop: 0 }}>上传 PDF 到文库</h2>
         <p style={{ color: "var(--ink-3)", fontSize: 13 }}>
           拖拽或选择 PDF；系统会自动做版式解析、参考文献抽取、语义去重、版本比对。
@@ -576,8 +660,8 @@ export default function LibraryPage() {
           <div className="sk-label" style={{ marginTop: 10 }}>{batchMsg}</div>
         )}
         {uploading && (
-          <div style={{ marginTop: 12, padding: 12, background: "#eef2ff",
-            borderRadius: 8, fontSize: 13, color: "#3730a3" }}>
+          <div style={{ marginTop: 12, padding: 12, background: "#fdf0ea",
+            borderRadius: 8, fontSize: 13, color: "#a35438" }}>
             ⏳ 正在提交文件… 受理后任务会出现在上方「处理中」条，可离开页面继续做别的事。
             <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 6 }}>
               请求 10 秒无响应会明确提示，不会无限转圈。
@@ -596,7 +680,7 @@ export default function LibraryPage() {
             <ErrorState title="上传失败" message={uploadErr} />
           </div>
         )}
-        {dup && <DuplicateNotice dup={dup} diff={diff} />}
+        {dup && <DuplicateNotice dup={dup} diff={diff} onDecide={decideDuplicate} />}
 
         <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px dashed var(--line)" }}>
           <div style={{ fontSize: 13, color: "var(--ink-2)", marginBottom: 8 }}>
@@ -709,7 +793,7 @@ export default function LibraryPage() {
               setSubcategory(nextSub);
             }} />
 
-          <div className="paper-list" style={{ marginTop: 10 }}>
+          <div className="paper-list" style={{ marginTop: 10 }} data-tour="library">
             {papers.map((p, idx) => {
               const open = expanded === p.id;
               const full: Paper = {
@@ -739,31 +823,23 @@ export default function LibraryPage() {
                             onToggle={(id) => setSelected(ids => ids.includes(id)
                               ? ids.filter(x => x !== id) : [...ids, id])} />
                           <div className="row-extra">
-                            <div className="row-cat-line">
-                              <span className="row-cat-label">分类</span>
+                            <div className="row-cat-line cat-strip">
+                              <span className="row-cat-label">
+                                <TagIcon size={13} /> 分类
+                              </span>
                               <CategoryBadge category={full.category}
                                 subcategory={full.subcategory}
                                 source={full.category_source} />
-                              <select className="row-cat-select"
-                                value={full.category || "other"} aria-label="修改学科"
-                                onChange={e => changeCategory(p.id, e.target.value, "")}>
-                                {DISCIPLINES.map(d => (
-                                  <option key={d.key} value={d.key}>{d.label}</option>
-                                ))}
-                              </select>
-                              {(DISCIPLINES.find(d => d.key === (full.category || "other"))
-                                ?.subs.length || 0) > 0 && (
-                                <select className="row-cat-select"
-                                  value={full.subcategory || ""} aria-label="修改方向"
-                                  onChange={e => changeCategory(
-                                    p.id, full.category || "other", e.target.value)}>
-                                  <option value="">（不分方向）</option>
-                                  {(DISCIPLINES.find(d => d.key === (full.category || "other"))
-                                    ?.subs || []).map(s => (
-                                    <option key={s.key} value={s.key}>{s.label}</option>
-                                  ))}
-                                </select>
-                              )}
+                              <button className="btn primary cat-btn" type="button"
+                                aria-expanded={editCat === p.id}
+                                onClick={() => setEditCat(editCat === p.id ? null : p.id)}>
+                                <PencilIcon size={13} /> 修改分类
+                              </button>
+                              <button className="btn accent cat-btn" type="button"
+                                title="按标题、摘要与章节重新识别分类；手动指定的分类不会被覆盖"
+                                onClick={() => void reclassify(p.id)}>
+                                <SparkIcon size={13} /> 重新识别
+                              </button>
                               <span className="row-cat-src">
                                 {full.category_source === "manual" ? "手动指定"
                                   : full.category_source === "llm" ? "模型判定"
@@ -773,6 +849,17 @@ export default function LibraryPage() {
                                   ? ` · 置信度 ${(full.category_confidence * 100).toFixed(0)}%` : ""}
                               </span>
                             </div>
+                            {editCat === p.id && (
+                              <div className="row-cat-line" style={{ marginTop: 8 }}>
+                                <CategoryEditor
+                                  category={full.category}
+                                  subcategory={full.subcategory}
+                                  papers={papers}
+                                  onSave={(cat, sub) => void changeCategory(p.id, cat, sub)}
+                                  onDone={() => setEditCat(null)}
+                                />
+                              </div>
+                            )}
                             {full.abstract_short && (
                               <p className="row-abstract">{full.abstract_short}
                                 {full.abstract && full.abstract.length > 200 ? "…" : ""}</p>
@@ -849,23 +936,43 @@ export default function LibraryPage() {
   );
 }
 
-function DuplicateNotice({ dup, diff }: { dup: any; diff: any }) {
+function DuplicateNotice({ dup, diff, onDecide }: {
+  dup: any; diff: any; onDecide: (a: "overwrite" | "keep" | "skip") => void;
+}) {
+  const sameFamily = !!dup.duplicate?.same_arxiv_family;
   return (
     <div style={{ marginTop: 12, padding: 14, border: "1px solid var(--warn)",
-      background: "#fffbeb", borderRadius: 10 }}>
+      background: "#fffbeb", borderRadius: 10 }} role="alertdialog"
+      aria-label="重复论文处理">
       <strong>⚠ 检测到重复 / 同系列版本</strong>
       <div style={{ fontSize: 13, marginTop: 6 }}>
         <div>库内已有论文：{dup.duplicate?.title}（v{dup.duplicate?.existing_version ?? "?"}）</div>
-        <div>相似度：{(dup.duplicate?.similarity * 100).toFixed(1)}% · arXiv 同系列：{dup.duplicate?.same_arxiv_family ? "是" : "否"}</div>
+        <div>相似度：{((dup.duplicate?.similarity || 0) * 100).toFixed(1)}% · arXiv 同系列：{sameFamily ? "是" : "否"}</div>
         <div><em>{dup.duplicate?.suggestion}</em></div>
       </div>
       {diff && (
         <div style={{ fontSize: 12, marginTop: 8 }}>
-          <strong>修订差异摘要：</strong> {diff.summary} · 正文重合度 {(diff.text_similarity * 100).toFixed(0)}%
+          <strong>修订差异摘要：</strong> {diff.summary} · 正文重合度 {((diff.text_similarity || 0) * 100).toFixed(0)}%
           {diff.added_sections?.length > 0 && <div>新增章节：{diff.added_sections.join("、")}</div>}
           {diff.removed_sections?.length > 0 && <div>移除章节：{diff.removed_sections.join("、")}</div>}
         </div>
       )}
+      <div style={{ marginTop: 12, display: "flex", flexWrap: "wrap", gap: 8 }}>
+        <button className="btn primary" type="button" onClick={() => onDecide("overwrite")}>
+          覆盖旧记录
+        </button>
+        <button className="btn accent" type="button" onClick={() => onDecide("keep")}>
+          并存入库
+        </button>
+        <button className="btn ghost" type="button" onClick={() => onDecide("skip")}>
+          不入库
+        </button>
+      </div>
+      <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 8 }}>
+        {sameFamily
+          ? "覆盖＝用新文件替换库内旧记录；并存＝作为独立条目保留（可在版本比对中对比）；不入库＝保留旧记录。"
+          : "这是内容重复但非同系列版本：建议并存保留或选择不入库。"}
+      </div>
     </div>
   );
 }

@@ -16,6 +16,7 @@ from .api.auth import router as auth_router
 from .api.cache import router as cache_router
 from .api.chat import router as chat_router
 from .api.code import router as code_router
+from .api.config import router as config_router
 from .api.figures import router as figures_router
 from .api.health import router as health_router
 from .api.insights import router as insights_router
@@ -102,6 +103,7 @@ app.include_router(jobs_router)
 app.include_router(health_router)
 app.include_router(chat_router)
 app.include_router(code_router)
+app.include_router(config_router)
 app.include_router(figures_router)
 app.include_router(insights_router)
 app.include_router(thumbnails_router)

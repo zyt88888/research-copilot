@@ -93,6 +93,37 @@ SPECIALISTS = {
 }
 
 
+def _plan_tool_defs(names: list[str]) -> list[dict]:
+    """把工具注册表转成 OpenAI tools schema（原生 function calling）。"""
+    schemas = {
+        "search_library": {"query": "string", "paper_ids": "array<string>"},
+        "paper_detail": {"paper_id": "string"},
+        "compare_papers": {"paper_ids": "array<string>", "aspect": "string"},
+        "citation_graph": {"paper_ids": "array<string>"},
+        "future_work": {"paper_ids": "array<string>"},
+        "answer_question": {"query": "string", "paper_ids": "array<string>"},
+        "translate_paper": {"paper_id": "string", "lang": "string"},
+        "draft_outline": {"idea": "string", "paper_ids": "array<string>"},
+        "search_arxiv": {"query": "string"},
+        "search_scholar": {"query": "string"},
+        "fetch_arxiv": {"arxiv_id": "string"},
+        "run_python": {"code": "string"},
+        "repro_check": {"paper_id": "string"},
+        "recommend_papers": {"paper_id": "string"},
+        "figure_lookup": {"paper_id": "string", "figure": "string"},
+    }
+    out = []
+    for name in names:
+        props = schemas.get(name, {"title": "string"})
+        out.append({"type": "function", "function": {
+            "name": name, "description": TOOLS.get(name, name),
+            "parameters": {"type": "object", "properties": {
+                **props, "title": {"type": "string", "description": "该步骤的中文说明"}},
+                "additionalProperties": True},
+        }})
+    return out
+
+
 def route_task(task: str) -> dict:
     """关键词打分选择专家；同分时后注册的专家优先（写作 > 文献）。"""
     text = (task or "").lower()
@@ -149,6 +180,24 @@ def _papers_brief(user_id: str) -> list[dict]:
             for p in list_papers(user_id)]
 
 
+def _result_paper_ids(result: dict) -> list[str]:
+    """从工具结果里抽出涉及的 paper_id，用于后续步骤兜底。"""
+    out: list[str] = []
+    if not isinstance(result, dict):
+        return out
+    for item in result.get("items") or []:
+        pid = (item or {}).get("paper_id") or (item or {}).get("paper")
+        if pid:
+            out.append(str(pid))
+    for pid in result.get("papers") or []:
+        if pid:
+            out.append(str(pid))
+    pid = result.get("paper_id")
+    if pid:
+        out.append(str(pid))
+    return out
+
+
 def _run_tool(user_id: str, name: str, args: dict) -> dict:
     """Agent 工具分派。user_id 贯穿所有工具：Agent 能做的每一件事都必须
     落在当前用户自己的文献库上，否则「一句话让助手总结某篇论文」就成了
@@ -192,7 +241,10 @@ def _run_tool(user_id: str, name: str, args: dict) -> dict:
                         break
                 ids = seen
             if not ids:
-                ids = [p["id"] for p in list_papers(user_id)[:3]]
+                # 不允许用「库里随便 3 篇」冒充用户要对比的论文
+                return {"tool": name,
+                        "error": "未能确定要对比的论文：任务里没有点名文献，检索也没有命中。"
+                                 "请先检索或明确指定论文标题。"}
         papers = [paper_meta(user_id, i) for i in ids]
         papers = [p for p in papers if p]
         if len(papers) < 2:
@@ -327,19 +379,69 @@ def _gen_python(task: str) -> str:
         return ""
 
 
+def _title_aliases(title: str) -> list[str]:
+    """论文标题的可用别名。
+
+    任务里常只写短名（例如「FlashAttention」），而库里标题是
+    「FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness」，
+    只按全标题匹配会导致点名论文识别不出来。这里取：全标题、冒号前主标题、
+    以及主标题中的英文专有名词片段。
+    """
+    title = (title or "").strip()
+    if not title:
+        return []
+    out = [title]
+    head = title.split(":")[0].strip()
+    if len(head) >= 4:
+        out.append(head)
+    # 主标题里的连续大写/驼峰词（如 FlashAttention、RoBERTa、CoT）
+    for token in re.findall(r"[A-Za-z][A-Za-z0-9]*(?:[A-Z][A-Za-z0-9]*)+", head):
+        if len(token) >= 4:
+            out.append(token)
+    seen, uniq = set(), []
+    for x in out:
+        k = x.lower()
+        if k not in seen:
+            seen.add(k)
+            uniq.append(x)
+    return uniq
+
+
 def _task_paper_ids(user_id: str, task: str) -> list[str]:
-    """任务文本里用书名号点名了文献时，解析成 paper_id，限定检索范围。"""
+    """任务文本里点名了文献时，解析成 paper_id，限定检索范围。
+
+    支持三种写法：完整标题、冒号前的主标题（短名）、以及
+    《书名号》里的短名。全标题匹配优先级最高。
+    """
     try:
         papers = list_papers(user_id)
     except Exception:
         return []
     t = (task or "").lower()
-    hits: list[str] = []
+    full_hits: list[str] = []
+    alias_hits: list[tuple[int, str]] = []
     for p in papers:
-        title = (p.get("title") or "").strip().lower()
-        if len(title) >= 8 and title in t:
-            hits.append(p["id"])
-    return hits[:2]
+        title = (p.get("title") or "").strip()
+        if not title:
+            continue
+        aliases = _title_aliases(title)
+        if len(title) >= 8 and title.lower() in t:
+            full_hits.append(p["id"])
+            continue
+        for i, alias in enumerate(aliases):
+            a = alias.lower().strip()
+            if len(a) < 4:
+                continue
+            if re.search(r"(?<![a-z0-9])" + re.escape(a) + r"(?![a-z0-9])", t):
+                alias_hits.append((i, p["id"]))
+                break
+    hits = full_hits + [pid for _, pid in sorted(alias_hits, key=lambda x: x[0])]
+    seen, uniq = set(), []
+    for h in hits:
+        if h not in seen:
+            seen.add(h)
+            uniq.append(h)
+    return uniq[:3]
 
 
 def _system_prompt(user_id: str, routing: dict | None = None) -> str:
@@ -468,24 +570,38 @@ def run(user_id: str, task: str, paper_ids: list[str] | None = None,
 
     if llm.is_available():
         try:
-            planner = llm.chat([
+            # 优先走原生 function calling；网关不支持 tools 时自动降级到 prompt JSON
+            tool_defs = _plan_tool_defs(routing["tools"])
+            planned = llm.tool_chat([
                 {"role": "system", "content": _system_prompt(user_id, routing)},
-                {"role": "user", "content":
-                    f"任务：{task}\n请先给 2-5 步计划 JSON："
-                    '{"steps":[{"title":"...","tool":"..."}]}\n'
-                    "工具与参数：search_library(query) / paper_detail(paper_id) / "
-                    "compare_papers(paper_ids,aspect) / citation_graph() / future_work() / "
-                    "answer_question(query) / translate_paper(paper_id,lang) / "
-                    "draft_outline(idea) / search_arxiv(query) / fetch_arxiv(arxiv_id) / "
-                    "run_python（统计、计算、画图一律用它）/ repro_check(paper_id) / "
-                    "recommend_papers(paper_id)。"},
-            ], max_tokens=500)
-            plan = llm.parse_json(planner).get("steps", [])
-            steps = _ensure_plan(plan[:max_steps] if plan else _offline_plan(task),
-                                 task, routing)
-        except Exception as exc:
-            steps = _ensure_plan(_offline_plan(task), task, routing)
-            trace.append({"step": 0, "note": f"规划失败，使用规则计划：{exc}"})
+                {"role": "user", "content": f"任务：{task}\n请规划 2-5 步，每步调用一个工具。"},
+            ], tool_defs)
+            plan = [{"title": c["arguments"].get("title") or TOOLS.get(c["name"], c["name"]),
+                     "tool": c["name"], "args": c["arguments"]}
+                    for c in planned["calls"] if c["name"] in TOOLS]
+            if not plan:
+                raise RuntimeError("模型未返回有效工具调用")
+            trace.append({"step": 0, "note": "原生 Function Calling 规划"})
+        except Exception:
+            try:
+                planner = llm.chat([
+                    {"role": "system", "content": _system_prompt(user_id, routing)},
+                    {"role": "user", "content":
+                        f"任务：{task}\n请先给 2-5 步计划 JSON："
+                        '{"steps":[{"title":"...","tool":"..."}]}\n'
+                        "工具与参数：search_library(query) / paper_detail(paper_id) / "
+                        "compare_papers(paper_ids,aspect) / citation_graph() / future_work() / "
+                        "answer_question(query) / translate_paper(paper_id,lang) / "
+                        "draft_outline(idea) / search_arxiv(query) / fetch_arxiv(arxiv_id) / "
+                        "run_python（统计、计算、画图一律用它）/ repro_check(paper_id) / "
+                        "recommend_papers(paper_id)。"},
+                ], max_tokens=500)
+                plan = llm.parse_json(planner).get("steps", [])
+            except Exception as exc2:
+                plan = []
+                trace.append({"step": 0, "note": f"规划失败，使用规则计划：{exc2}"})
+        steps = _ensure_plan(plan[:max_steps] if plan else _offline_plan(task),
+                             task, routing)
     else:
         steps = _ensure_plan(_offline_plan(task), task, routing)
 
@@ -493,15 +609,22 @@ def run(user_id: str, task: str, paper_ids: list[str] | None = None,
 
     observations: list[dict] = []
     used: set[str] = set()
+    # 本次运行实际检索到的论文，供后续步骤兜底使用
+    run_papers: list[str] = []
     for i, step in enumerate(steps, start=1):
         tool = step.get("tool") or "search_library"
         if tool == "final":
             break
         args = step.get("args") or {}
         if tool == "compare_papers":
-            # 用户指定了论文范围才传 paper_ids；否则由 _run_tool 内部检索相关论文
-            if paper_ids:
-                args["paper_ids"] = paper_ids
+            # 优先用用户/任务里点名的论文；模型没给参数时用本次检索到的论文，
+            # 绝不允许退化成「库里随便取前 3 篇」去对比无关文献
+            if not args.get("paper_ids"):
+                picked = list(scope_ids) or list(run_papers)
+                if picked:
+                    args["paper_ids"] = picked[:3]
+            if not args.get("aspect"):
+                args["aspect"] = task
         if tool == "answer_question":
             # 用户指定论文、或任务里点名了论文时，回答限定在该范围
             args.setdefault("query", task)
@@ -511,6 +634,10 @@ def run(user_id: str, task: str, paper_ids: list[str] | None = None,
             args["paper_ids"] = scope_ids
         if tool == "search_library" and not args.get("query"):
             args["query"] = task
+        if tool == "paper_detail" and not args.get("paper_id"):
+            picked = list(scope_ids) or list(run_papers)
+            if picked:
+                args["paper_id"] = picked[0]
         if tool == "translate_paper" and not args.get("paper_id"):
             papers = list_papers(user_id)
             args["paper_id"] = (papers[0]["id"] if papers else "")
@@ -529,15 +656,19 @@ def run(user_id: str, task: str, paper_ids: list[str] | None = None,
         if key:
             used.add(key)
         yield {"type": "step_start", "index": i, "title": step.get("title", tool),
-               "tool": tool, "args": args}
+               "tool": tool, "args": args, "at": now(), "thought": step.get("thought", "")}
         try:
             result = _run_tool(user_id, tool, args)
         except Exception as exc:
             result = {"tool": tool, "error": str(exc)}
         observations.append(result)
+        for _pid in _result_paper_ids(result):
+            if _pid not in run_papers:
+                run_papers.append(_pid)
         trace.append({"step": i, "tool": tool, "args": args, "result": result})
         yield {"type": "tool_result", "index": i, "tool": tool,
-               "result": _compact(result)}
+               "result": _compact(result), "at": now(),
+               "ok": not bool(result.get("error")) if isinstance(result, dict) else True}
 
     # 汇总：工具结果直接交给模型（或离线拼接），并流式输出
     if llm.is_available():

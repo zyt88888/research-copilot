@@ -102,8 +102,23 @@ def translate_chunk(payload: dict, user: dict = Depends(get_current_user)):
     if payload.get("mode") == "paper":
         return translate.translate_chunks(
             user["id"], payload["paper_id"], payload.get("lang", "zh"),
-            chunk_ids=payload.get("chunk_ids"), limit=payload.get("limit", 40))
+            chunk_ids=payload.get("chunk_ids"), limit=payload.get("limit", 40),
+            cached_only=bool(payload.get("cached_only", False)))
     return translate.translate_text(payload.get("text", ""), payload.get("target", "zh"))
+
+
+@router.post("/api/translate/prepare")
+def translate_prepare(payload: dict, user: dict = Depends(get_current_user)):
+    """启动整篇预翻译（后台线程，落库缓存）。打开阅读器时调用一次即可。"""
+    return translate.prepare(user["id"], payload.get("paper_id", ""),
+                             payload.get("lang", "zh"))
+
+
+@router.get("/api/translate/progress")
+def translate_progress(paper_id: str, lang: str = "zh",
+                       user: dict = Depends(get_current_user)):
+    """查询整篇预翻译进度，前端完成后再拉一次全文译文即可全篇可用。"""
+    return translate.progress(user["id"], paper_id, lang)
 
 
 @router.post("/api/copilot/outline")

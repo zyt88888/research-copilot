@@ -19,6 +19,7 @@ from ..utils import (CAPTION, MATH_HINT, REF_HEADING, bbox_union, chunk_text,
                      exact_content_hash, extract_year, is_math_line,
                      minhash_signature, norm_ws, safe_filename, snippet,
                      split_sentences, tokenize)
+from .textrepair import repair_pdf_text
 
 log = logging.getLogger(__name__)
 
@@ -38,12 +39,21 @@ _ocr_failed = False
 
 
 # --------------------------------------------------------------------------
-# OCR（可选依赖：paddleocr / pytesseract，任一存在即可）
+# OCR（可选依赖：rapidocr_onnxruntime / paddleocr / pytesseract，任一存在即可）
 # --------------------------------------------------------------------------
 def _get_ocr():
     global _ocr_engine, _ocr_failed
     if _ocr_engine is not None or _ocr_failed:
         return _ocr_engine
+    # RapidOCR 是最轻的可用方案：纯 ONNX Runtime，不依赖系统 tesseract 二进制，
+    # 也没有 PaddlePaddle 那种 CPU oneDNN 崩溃风险。先试它，失败再试老引擎。
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+        _ocr_engine = ("rapid", RapidOCR())
+        log.info("OCR 引擎：RapidOCR（ONNX Runtime）")
+        return _ocr_engine
+    except Exception as exc:
+        log.info("RapidOCR 不可用，尝试 PaddleOCR：%s", exc)
     try:
         from paddleocr import PaddleOCR
         try:
@@ -82,6 +92,18 @@ def ocr_page(page: "fitz.Page") -> str | None:
         # 扫描件 OCR：150dpi 对印刷体识别率几乎无损，但像素量只有 200dpi 的 56%，
         # 大文档逐页识别能快近一倍；长边再限制到 1600px 兜住超大页面。
         pix = page.get_pixmap(dpi=150)
+        if engine[0] == "rapid":
+            import numpy as np
+            img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
+                pix.height, pix.width, pix.n)
+            if pix.n == 4:
+                img = img[:, :, :3]
+            result, _ = engine[1](img)
+            lines = []
+            for item in result or []:
+                if isinstance(item, (list, tuple)) and len(item) >= 2:
+                    lines.append(str(item[1]))
+            return "\n".join(x for x in lines if x)
         if engine[0] == "paddle3":
             import numpy as np
             img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
@@ -142,6 +164,13 @@ def ocr_image(img_path) -> str | None:
             img = np.array(Image.open(str(img_path)).convert("RGB"))
         if img is None:
             return None
+        if engine[0] == "rapid":
+            result, _ = engine[1](img)
+            lines = []
+            for item in result or []:
+                if isinstance(item, (list, tuple)) and len(item) >= 2:
+                    lines.append(str(item[1]))
+            return "\n".join(x for x in lines if x) or None
         if engine[0] == "paddle3":
             lines = []
             for res in engine[1].predict(img) or []:
@@ -454,7 +483,7 @@ def _extract_doc(doc, path: Path, filename: str, on_progress=None) -> dict:
     def add_chunk(text: str, page_no: int, bbox, kind: str, level: int = 0,
                   title: str | None = None):
         nonlocal seq
-        text = norm_ws(text)
+        text = repair_pdf_text(norm_ws(text))
         if len(text) < 2:
             return None
         cid = f"c{seq:05d}"

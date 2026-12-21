@@ -8,8 +8,8 @@ from typing import Iterable, Iterator
 
 import requests
 
-from ..settings import (LLM_API_KEY, LLM_BASE_URL, LLM_MAX_TOKENS, LLM_MODEL,
-                        LLM_TEMPERATURE, LLM_TIMEOUT)
+from ..settings import LLM_TIMEOUT
+from . import appconfig
 
 
 class LLMError(RuntimeError):
@@ -17,12 +17,16 @@ class LLMError(RuntimeError):
 
 
 def is_available() -> bool:
-    return bool(LLM_API_KEY)
+    return bool(appconfig.get("llm_api_key"))
+
+
+def _cfg() -> dict[str, str]:
+    return appconfig.effective()
 
 
 def _headers() -> dict:
     return {
-        "Authorization": f"Bearer {LLM_API_KEY}",
+        "Authorization": f"Bearer {appconfig.get('llm_api_key')}",
         "Content-Type": "application/json",
     }
 
@@ -32,11 +36,12 @@ def chat(messages: list[dict], temperature: float | None = None,
          retries: int = 2) -> str:
     if not is_available():
         raise LLMError("未配置 LLM_API_KEY，当前为离线演示模式")
+    cfg = _cfg()
     payload = {
-        "model": LLM_MODEL,
+        "model": cfg["llm_model"],
         "messages": messages,
-        "temperature": LLM_TEMPERATURE if temperature is None else temperature,
-        "max_tokens": LLM_MAX_TOKENS if max_tokens is None else max_tokens,
+        "temperature": float(cfg["llm_temperature"]) if temperature is None else temperature,
+        "max_tokens": int(cfg["llm_max_tokens"]) if max_tokens is None else max_tokens,
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
@@ -44,7 +49,7 @@ def chat(messages: list[dict], temperature: float | None = None,
     for attempt in range(retries + 1):
         try:
             resp = requests.post(
-                f"{LLM_BASE_URL}/chat/completions",
+                f"{appconfig.get('llm_base_url').rstrip('/')}/chat/completions",
                 headers=_headers(), json=payload, timeout=LLM_TIMEOUT,
             )
             if resp.status_code == 200:
@@ -63,14 +68,15 @@ def stream_chat(messages: list[dict], temperature: float | None = None,
     """逐 token 输出，供 SSE 使用。"""
     if not is_available():
         raise LLMError("未配置 LLM_API_KEY")
+    cfg = _cfg()
     payload = {
-        "model": LLM_MODEL,
+        "model": cfg["llm_model"],
         "messages": messages,
-        "temperature": LLM_TEMPERATURE if temperature is None else temperature,
-        "max_tokens": LLM_MAX_TOKENS if max_tokens is None else max_tokens,
+        "temperature": float(cfg["llm_temperature"]) if temperature is None else temperature,
+        "max_tokens": int(cfg["llm_max_tokens"]) if max_tokens is None else max_tokens,
         "stream": True,
     }
-    with requests.post(f"{LLM_BASE_URL}/chat/completions", headers=_headers(),
+    with requests.post(f"{appconfig.get('llm_base_url').rstrip('/')}/chat/completions", headers=_headers(),
                        json=payload, timeout=LLM_TIMEOUT, stream=True) as resp:
         if resp.status_code != 200:
             raise LLMError(f"LLM HTTP {resp.status_code}: {resp.text[:200]}")
@@ -87,6 +93,42 @@ def stream_chat(messages: list[dict], temperature: float | None = None,
                     yield delta
             except (json.JSONDecodeError, KeyError, IndexError):
                 continue
+
+
+def tool_chat(messages: list[dict], tools: list[dict],
+              max_tokens: int | None = None) -> dict:
+    """原生 function calling（OpenAI tools 协议）。
+
+    返回 {"content": str, "calls": [{"name":..., "arguments": dict}, ...]}。
+    网关不支持 tools 时抛错，由调用方降级到 prompt 式 JSON，绝不伪造调用。
+    """
+    if not is_available():
+        raise LLMError("未配置 LLM_API_KEY，当前为离线演示模式")
+    cfg = _cfg()
+    payload = {
+        "model": cfg["llm_model"],
+        "messages": messages,
+        "tools": tools,
+        "tool_choice": "auto",
+        "temperature": float(cfg["llm_temperature"]),
+        "max_tokens": int(cfg["llm_max_tokens"]) if max_tokens is None else max_tokens,
+    }
+    resp = requests.post(
+        f"{appconfig.get('llm_base_url').rstrip('/')}/chat/completions",
+        headers=_headers(), json=payload, timeout=LLM_TIMEOUT)
+    if resp.status_code != 200:
+        raise LLMError(f"LLM tool HTTP {resp.status_code}: {resp.text[:300]}")
+    msg = resp.json()["choices"][0]["message"]
+    calls = []
+    for call in msg.get("tool_calls") or []:
+        fn = call.get("function") or {}
+        raw = fn.get("arguments") or "{}"
+        try:
+            args = json.loads(raw)
+        except json.JSONDecodeError:
+            args = {}
+        calls.append({"name": fn.get("name") or "", "arguments": args})
+    return {"content": msg.get("content") or "", "calls": calls}
 
 
 def parse_json(text: str) -> dict:
@@ -131,7 +173,7 @@ def json_chat(system: str, user: str, schema_hint: str = "") -> dict:
         [{"role": "system", "content": system},
          {"role": "user", "content": prompt}],
         json_mode=True,
-        max_tokens=LLM_MAX_TOKENS,
+        max_tokens=int(_cfg()["llm_max_tokens"]),
     )
     return parse_json(raw)
 

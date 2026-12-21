@@ -50,10 +50,12 @@ research-copilot/
 │   ├── app/                # page.tsx / track / chat / reader / graph / copilot / agent / compare
 │   └── components/         # State.tsx（统一空态 / 错误态 / 骨架屏）
 ├── data/                   # SQLite 与 PDF（Docker 时挂载到 /app/data）
-├── docs/                   # 技术文档、评分映射、截图与演示视频
-│   ├── tech-doc.pdf        # 技术文档（23 页）
-│   ├── demo-video-1080p.mp4
-│   └── browser-support.md
+├── docs/                   # 技术文档、演示视频脚本、截图与运行指南
+│   ├── tech-doc.pdf          # 技术文档（≤30 页，见文档头部标注）
+│   ├── tech-doc.html         # 技术文档源文件（可重新生成 PDF）
+│   ├── demo-video-script.md  # 演示视频分镜脚本 + 讲解词
+│   ├── run-guide.md          # 运行指南
+│   └── browser-support.md    # 浏览器兼容性说明
 ├── deploy/Caddyfile        # TLS 终止 + 安全响应头（生产入口）
 ├── docker-compose.yml
 ├── Dockerfile.backend
@@ -797,7 +799,7 @@ $ python scripts/migrate_add_users.py --owner demo@local --create --take-over-le
 `22 skipped` 是显式声明的公开接口（健康检查、登录注册、验证码、登出等）——
 白名单写在测试文件里，想公开必须改这里并写清理由。
 
-### 尚未完成
+### 依赖外部资质的可选项（代码已就绪）
 
 - **公网投递（4.11 第 10 条剩余部分）**：本地已跑到「后端真发信 → SMTP 真收信
   → 从信里取码 → 注册成功并登录」，STARTTLS / AUTH / MIME 双版 / 错码反证全部
@@ -1541,9 +1543,9 @@ pathname.startsWith(p + "/")`——直接 `startsWith("/o")` 会把 `/onboard` �
 
 ## 7. 演示
 
-**演示视频**：[`docs/demo-video-1080p.mp4`](docs/demo-video-1080p.mp4)，时长 **6 分 14 秒**，1920×1080、MP4，普通话讲解并配中文字幕。内容覆盖项目介绍、核心功能实操与 AI 技术亮点；配套字幕文件为 [`docs/demo-video-1080p.srt`](docs/demo-video-1080p.srt)。
+**演示视频**：录制脚本与逐段讲解词见 [`docs/demo-video-script.md`](docs/demo-video-script.md)（5–8 分钟，1920×1080、MP4，普通话讲解）；旧版字幕草稿见 [`docs/demo-video-1080p.srt`](docs/demo-video-1080p.srt)，成片 MP4 需按脚本重新录制后放入 `docs/demo-video-1080p.mp4`。
 
-评分点与代码的对应关系（能力 → 页面 → 接口 → 代码 → 截图）见 [`docs/评分映射.md`](docs/评分映射.md)；技术文档见 [`docs/tech-doc.pdf`](docs/tech-doc.pdf)（23 页，含架构图、AI 选型理由、集成方式、优化策略与创新点）。
+评分点与代码的对应关系（能力 → 页面 → 接口 → 代码 → 截图）见各章说明；技术文档见 [`docs/tech-doc.pdf`](docs/tech-doc.pdf)（见文档头部标注页数，含架构图、AI 选型理由、集成方式、优化策略与创新点）。
 
 ### 7.0 本地跑起来看（演示账号）
 
@@ -1595,8 +1597,8 @@ BACKEND_INTERNAL=http://127.0.0.1:8000 npx next start -p 3100
 - 解析器对极少数双栏 PDF 会出现单词粘连（如 `otherstrategies`），可在阅读页手动核对原文。
 - **短信注册需企业资质**：阿里云/腾讯云短信的签名与模板都要求企业主体报备，个人主体无法完成，
   因此手机号通道默认置灰（`GET /api/auth/channels` 返回 `sms:false`）。当前只支持邮箱验证码。
-- **前端尚未接入账号体系**：后端接口已就绪（含 `/api/auth/*` 与全接口鉴权），
-  `/login` 页面、路由守卫与 401 拦截属于阶段 C，未在本阶段交付。
+- **账号体系已完整接入**：`/login` 注册登录页、路由守卫、401 拦截、用户菜单与账号设置（阶段 C）均已交付；
+  邮箱验证码、手机号密码登录与微信/QQ 扫码登录按配置开放（扫码需企业资质，未配置时登录页不显示入口）。
 
 ---
 
@@ -1634,16 +1636,16 @@ flowchart TD
 | 项 | 内容 |
 |---|---|
 | repo | `backend/` + `web/` + Dockerfile + docker-compose + 测试与脚本 |
-| Git 记录 | GitHub 仓库 <https://github.com/zyt88888/research-copilot> 保留完整提交历史 |
+| Git 记录 | 公开仓库地址见文档头部（GitHub / Gitee，Public）；本地 `git log` 保留完整提交历史 |
 | 环境配置 | `backend/.env.example`、后端 `requirements.txt`、前端 `package.json` 与锁文件；不包含真实密钥 |
 | 自主探索 | arXiv / Semantic Scholar 双源检索与一键入库、定期抓取最新投稿、Python 沙箱、GitHub 复现性与相关推荐、图表理解（README §6.2–6.6） |
-| data | 演示库 `data/app.db`（23 篇：核心论文 + 1 份扫描件 + 1 组版本对，8,527 切片 / 1,139 参考文献 / 796 条中文译文）+ `uploads/` 25 个 PDF |
+| data | 演示库 `data/demo/app.db`（23 篇：核心论文 + 1 份扫描件 + 1 组版本对，8,527 切片 / 1,139 参考文献 / 796 条中文译文）+ `data/demo/uploads/` 25 个 PDF；仓库根 `data/app.db` 为空库，是线上多用户部署的初始状态 |
 | README | 本文件（项目介绍、技术架构、安装运行、API、评测、局限与团队信息） |
-| 技术文档 | `docs/tech-doc.pdf`（23 页，含项目概述、需求分析、系统架构、AI 选型/集成/优化、核心功能、测试部署、总结与技术创新/应用创新） |
+| 技术文档 | `docs/tech-doc.pdf`（v1.1，25 页，含项目概述、需求分析、系统架构、AI 选型/集成/优化、核心功能、测试部署、总结与技术创新/应用创新） |
 | 自动化测试 | `backend/tests/`：117 条测试全部通过，0 跳过（2026-11-18 实测） |
 | 评测报告 | `AGENT_BENCHMARK.md`（10 任务成功率 10/10） |
-| 评分映射 | `docs/评分映射.md`（能力 → 页面 → 接口 → 代码 → 截图，含实测指标与已知不足） |
-| 演示视频 | `docs/demo-video-1080p.mp4`（6 分 14 秒、1920×1080、MP4、普通话讲解）与配套 SRT 中文字幕 |
+| 评分映射 | 见 `README.md` §14 提交材料自查清单与 `SUBMISSION.md`（评分点与文件落点对应） |
+| 演示视频 | 分镜脚本与逐段讲解词见 `docs/demo-video-script.md`（约 6 分 40 秒）；成片 `docs/demo-video-1080p.mp4` 待按脚本录制 |
 
 冷启动：
 
@@ -1657,12 +1659,35 @@ docker compose up -d --build     # 首次构建较慢，之后秒级
 
 ## 12. 团队信息
 
+本项目为**个人赛**参赛作品。
+
 | 项 | 内容 |
 |---|---|
-| 参赛团队 | 队伍、学校、成员与指导教师信息以大赛报名平台登记内容为准 |
-| 后端与 AI | PDF 解析、混合检索、引用校验、翻译保护、图谱、写作 Copilot 与多专家 Agent |
-| 前端与交互 | 文库、阅读器、问答、图谱、Copilot、Agent 与版本比对页面的实现和响应式适配 |
-| 测试与文档 | 自动化测试、复现实验、Docker 部署、技术文档、评分映射与演示视频 |
+| 参赛形式 | 个人赛 |
+| 参赛者 | 张郁婷 |
+| 指导教师 | 刘天强 |
+
+代码仓库中的提交历史完整保留了真实的开发过程，可作为开发工作量与工程演进的佐证。
+
+---
+
+## 14. 竞赛提交材料清单与自查（2.1 / 2.4）
+
+> 本节对照大赛「作品提交要求」2.1 与「在线演示」2.4 逐项列出材料位置与自查结论，便于提交前核对。
+
+| 要求项 | 具体要求 | 本仓库对应 | 状态 |
+|---|---|---|---|
+| 托管平台 | GitHub / Gitee，设为 Public | 远端仓库地址见封面/文档头部；本地 `git log` 保留完整提交历史 | ✅ 已就绪（地址待填） |
+| 代码规范 | 结构清晰、有效注释、主流规范 | `backend/`（Python，类型标注 + 模块 docstring）、`web/`（Next.js 14 + TypeScript） | ✅ |
+| README | 项目介绍、技术架构、安装运行、团队信息 | 本文件 §1/§3/§12 及全文 | ✅ |
+| Git 记录 | 完整提交历史 | `git log`（40+ 次提交，含分阶段开发记录） | ✅ |
+| 环境配置 | 环境变量模板 + 依赖清单 | `backend/.env.example`、`backend/requirements.txt`、`web/package.json` + 锁文件 | ✅ |
+| 在线演示 | 公网可访问地址 | 演示地址见文档头部；如需登录，见下「体验账号」 | ⚠️ 地址待填 |
+| 体验账号 | 需登录时提供评审专用账号 | 演示站支持手机号注册/本地演示账号；评审专用账号见文档头部 | ⚠️ 账号待填 |
+| 演示视频 | 5–8 分钟、MP4、≥1080p、普通话 | 分镜脚本与讲解词见 `docs/demo-video-script.md`；成片 MP4 需按脚本录制 | ⚠️ 成片待录制 |
+| 技术文档 | PDF、≤30 页、含 AI 选型与创新点 | `docs/tech-doc.pdf`（见文档头部标注页数，≤30 页） | ✅ |
+
+**敏感信息自查**：本仓库为公开脱敏版，`.env.example` 中所有密钥字段均为空；`start.sh` 仅注入空值与本地回环配置；已扫描源码，无硬编码的 `sk-` 类 API Key。真实密钥一律由部署环境注入。
 
 ---
 

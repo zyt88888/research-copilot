@@ -29,6 +29,7 @@ function Inner() {
   const wantPage = Number(params.get("page") || "0");
   const [meta, setMeta] = useState<Meta | null>(null);
   const [chunks, setChunks] = useState<Chunk[]>([]);
+  const chunksRef = useRef<Chunk[]>([]);
   const [page, setPage] = useState(0);
   const [lang, setLang] = useState<"zh" | "en">("zh");
   const [trans, setTrans] = useState<Record<string, string>>({});
@@ -60,15 +61,10 @@ function Inner() {
   const [refsList, setRefsList] = useState<any[]>([]);
   const [jumpRef, setJumpRef] = useState<number | null>(null);
   const [bilingual, setBilingual] = useState(false);
-  // 左右对照可拖拽分隔条：split 为左栏占比（0.3–0.7），双击复位
+  // 左右对照可调宽度：split 为左栏占比（0.3–0.7），滑杆调节
   const [split, setSplit] = useState(0.5);
-  const [dragging, setDragging] = useState(false);
-  const splitWrapRef = useRef<HTMLDivElement>(null);
   const [hoverOn, setHoverOn] = useState(false);
   const [hoverTip, setHoverTip] = useState<{ x: number; y: number; text: string } | null>(null);
-  const rightScrollerRef = useRef<HTMLDivElement>(null);
-  const syncLock = useRef(false);
-  const hoverReq = useRef<Set<string>>(new Set());
 
   // 连续滚动阅读：容器与各页锚点
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -76,29 +72,7 @@ function Inner() {
   // 已拿到译文的 chunk（按 chunk id），避免滚动时重复请求
   const translatedRef = useRef<Set<string>>(new Set());
   const pendingRef = useRef<Set<string>>(new Set());
-
-  useEffect(() => {
-    if (!dragging) return;
-    function onMove(ev: MouseEvent) {
-      const el = splitWrapRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      if (!rect.width) return;
-      const ratio = (ev.clientX - rect.left) / rect.width;
-      setSplit(Math.min(0.7, Math.max(0.3, ratio)));
-    }
-    function onUp() { setDragging(false); }
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    document.body.style.userSelect = "none";
-    document.body.style.cursor = "col-resize";
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      document.body.style.userSelect = "";
-      document.body.style.cursor = "";
-    };
-  }, [dragging]);
+  const hoverReq = useRef<Set<string>>(new Set());
 
   // 学术洞察：复现性 + 相关推荐（不阻塞正文渲染；两个接口都失败时给出提示）
   useEffect(() => {
@@ -176,7 +150,8 @@ function Inner() {
     if (!r.ok) throw new Error(`论文内容载入失败（HTTP ${r.status}）`);
     const j = await r.json();
     chunkWin.current = { from, to };
-    setChunks(j.chunks || []);
+    chunksRef.current = j.chunks || [];
+    setChunks(chunksRef.current);
   }, [pid]);
 
   useEffect(() => {
@@ -257,77 +232,173 @@ function Inner() {
     return () => clearTimeout(t);
   }, [chunks, meta, wantPage]);
 
-  // 译文按「当前可视页 + 邻近页」分批加载；滚动到新页时自动补齐。
-  // 带重试（最多 3 次），失败时保留已有译文并给出可见的重试按钮，
-  // 避免网络抖动 / NMT 预热未完成时译文静默消失。
+  // 译文加载策略（流式逐批出现，绝不整篇等完再显示）：
+  // 1) 打开时启动后台整篇预翻译，后端每译完一小批（8 段）立即落库；
+  // 2) 前端每 1.2s 拉一次已落库译文合并显示——翻到哪里，译文像流水一样持续填充；
+  // 3) 首次打开缓存为空时，同步翻译当前页前 5 段，保证 ≤10 秒先看到本页译文。
+  const transStartedAt = useRef<number>(0);
+  const transStartedKey = useRef<string>("");
+  const transTotalRef = useRef(0);
+  // 真实进度：transDone=已到手的译文段数，transTotal=全文需翻译的正文段数
+  const [transDone, setTransDone] = useState(0);
+  const [transTotal, setTransTotal] = useState(0);
+  const [transAllDone, setTransAllDone] = useState(false);
+  // 左右对照的滚动同步已不存在：单一滚动容器内按「段落对」渲染（左右格子同高），
+  // 原文与译文逐段天然对齐、页码天然一致，不存在错位/错页的可能。
+  // 真实经过秒数：由 Date.now 差值每秒刷新，全部译文就绪时定格，绝不用估算值冒充。
+  // 依赖 transStatus（响应式）：翻译启动（loading）时开始计时，就绪后停止定格。
+  const [transElapsed, setTransElapsed] = useState(0);
+  useEffect(() => {
+    if (transAllDone || transStatus !== "loading" || !transStartedAt.current) return;
+    const t = setInterval(() => {
+      setTransElapsed(Math.max(0, (Date.now() - transStartedAt.current) / 1000));
+    }, 1000);
+    setTransElapsed(Math.max(0, (Date.now() - transStartedAt.current) / 1000));
+    return () => clearInterval(t);
+  }, [transAllDone, transStatus, pid]);
+
+  // 全文需要翻译的正文段数（与后端 prepare 的 todo 口径一致）
+  useEffect(() => {
+    const total = chunks
+      .filter(c => ["paragraph", "ocr", "caption"].includes(c.kind) && c.kind !== "heading")
+      .length;
+    transTotalRef.current = total;
+    setTransTotal(total);
+  }, [chunks]);
+
   useEffect(() => {
     if (!pid) return;
     setTrans({}); setTransStatus("idle"); setTransErr("");
+    setTransDone(0); setTransTotal(0); transTotalRef.current = 0;
+    setTransAllDone(false); setTransElapsed(0);
     translatedRef.current = new Set();
     pendingRef.current = new Set();
+    transStartedAt.current = 0;
+    transStartedKey.current = "";
+  }, [pid]);
+
+  // 拉取已缓存译文（cached_only，秒级）；若整篇一条都没有，同步翻译当前页少量段落，
+  // 保证第一次打开 ≤10 秒就能看到译文（当前页约 6 段，NMT 约 1-2 秒）。
+  // 不覆盖已有译文，只做合并。
+  const fetchCached = useCallback(async (firstPageChunks?: Chunk[]) => {
+    if (!pid) return 0;
+    const r = await fetch(`${apiBase()}/api/translate`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode: "paper", paper_id: pid, lang: "zh",
+        limit: 5000, cached_only: true }),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    let j = await r.json();
+    let n = (j.items || []).filter((i: any) => i.translation).length;
+    // 缓存为空且拿到了当前页 chunk：同步翻译当前页（小批量，快速出译文）
+    if (n === 0 && firstPageChunks?.length) {
+      // 只翻当前页前 5 段：NMT 单批 ~1.2s/段，5 段约 5-6s，给 10s 上限留足余量；
+      // 其余段落由后台 prepare 持续补齐，不影响"翻页不再等待"。
+      const ids = firstPageChunks
+        .filter(c => ["paragraph", "ocr", "caption"].includes(c.kind))
+        .slice(0, 5)
+        .map(c => c.id.split(":").pop() as string);
+      if (ids.length) {
+        const r2 = await fetch(`${apiBase()}/api/translate`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ mode: "paper", paper_id: pid, lang: "zh",
+            chunk_ids: ids, limit: 40 }),
+        });
+        if (r2.ok) j = await r2.json();
+      }
+    }
+    const map: Record<string, string> = {};
+    let got = 0;
+    for (const item of j.items || []) {
+      if (item.translation) { map[item.chunk_id] = item.translation; got++; }
+    }
+    if (got > 0) {
+      setTrans(prev => ({ ...prev, ...map }));
+      Object.keys(map).forEach(k => translatedRef.current.add(k));
+      setTransDone(translatedRef.current.size);
+      setTransErr("");
+      // 全文译文全部到手：立即就绪并定格耗时（不依赖轮询是否存活）
+      if (transTotalRef.current > 0 &&
+          translatedRef.current.size >= transTotalRef.current) {
+        setTransElapsed(Math.max(0, (Date.now() - transStartedAt.current) / 1000));
+        setTransAllDone(true);
+        setTransStatus("ok");
+      }
+    }
+    return got;
   }, [pid]);
 
   useEffect(() => {
     if (!pid || !meta) return;
     if (lang !== "zh") { setTransStatus("idle"); return; }
-    const cur = page + 1;
-    const windowPages = [cur - 1, cur, cur + 1, cur + 2]
-      .filter(p => p >= 1 && p <= (meta.num_pages || 1));
-    const ids = chunks
-      .filter(c => windowPages.includes(c.page)
-        && ["paragraph", "ocr", "caption"].includes(c.kind)
-        && !translatedRef.current.has(c.id)
-        && !pendingRef.current.has(c.id))
-      .map(c => c.id.split(":").pop() as string);
-    if (!ids.length) return;
+    if (!chunks.length) return;                       // 等正文块就绪再启动
+    const key = `${pid}|${lang}|${transReloadKey}`;
+    if (transStartedKey.current === key) return;      // 已启动，不重复
+    transStartedKey.current = key;
     let alive = true;
-    ids.forEach(id => pendingRef.current.add(id));
-    const release = () => ids.forEach(id => pendingRef.current.delete(id));
+    let timer: any = null;
+    transStartedAt.current = Date.now();
     setTransStatus("loading");
 
-    const tryFetch = (attempt: number) => {
-      fetch(`${apiBase()}/api/translate`, {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ mode: "paper", paper_id: pid, lang: "zh", chunk_ids: ids, limit: 300 }),
-      }).then(r => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.json();
-      }).then(j => {
+    (async () => {
+      try {
+        // 1) 触发后台整篇预翻译
+        await fetch(`${apiBase()}/api/translate/prepare`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ paper_id: pid, lang: "zh" }),
+        }).catch(() => null);
+        // 2) 立即拉缓存；缓存为空时同步翻译当前页少量段落，≤10 秒出译文
+        const curPage = page + 1;
+        const curChunks = chunksRef.current.filter(c => c.page === curPage);
+        await fetchCached(curChunks).catch(() => 0);
+
+        // 3) 轮询：后端每译完一小批就落库，这里持续补拉合并——译文逐批流式出现；
+        //    全部正文段都到手（或后台任务结束）才显示「已就绪」并定格真实耗时。
+        const finish = () => {
+          setTransElapsed(Math.max(0, (Date.now() - transStartedAt.current) / 1000));
+          setTransAllDone(true);
+          setTransStatus("ok");
+        };
+        const poll = async () => {
+          if (!alive) return;
+          try {
+            const pr = await fetch(
+              `${apiBase()}/api/translate/progress?paper_id=${encodeURIComponent(pid)}&lang=zh`);
+            const pj = pr.ok ? await pr.json() : { status: "idle", done: 0, total: 0 };
+            if (!alive) return;
+            // 每轮都补拉一次增量译文（有新落库就合并显示）
+            await fetchCached().catch(() => 0);
+            if (!alive) return;
+            // 全文译文全部到手 → 完成（不依赖后台任务状态）
+            if (transTotalRef.current > 0 &&
+                translatedRef.current.size >= transTotalRef.current) {
+              finish();
+              return;
+            }
+            if (pj.status === "completed" || pj.status === "error" || pj.status === "skipped") {
+              await fetchCached().catch(() => 0);
+              if (!alive) return;
+              if (translatedRef.current.size === 0 && pj.status === "error") {
+                setTransStatus("error");
+                setTransErr("译文服务暂时不可用，请稍后重试");
+              } else {
+                // 后台任务结束：能拿到的都拿到了，如实定格
+                finish();
+              }
+              return;
+            }
+          } catch { /* 单次轮询失败不影响整体 */ }
+          timer = setTimeout(poll, 1200);
+        };
+        timer = setTimeout(poll, 1200);
+      } catch (e) {
         if (!alive) return;
-        const map: Record<string, string> = {};
-        let translatedCount = 0;
-        for (const item of j.items || []) {
-          if (item.translation) {
-            map[item.chunk_id] = item.translation;
-            translatedRef.current.add(item.chunk_id);
-            translatedCount++;
-          }
-        }
-        // 译文为空通常是 NMT 仍在预热，当作可重试错误
-        if (translatedCount === 0 && attempt < 3) {
-          setTimeout(() => tryFetch(attempt + 1), 1200 * attempt);
-          return;
-        }
-        release();
-        // 合并到已有译文，不覆盖其它页已加载的内容
-        setTrans(prev => ({ ...prev, ...map }));
-        setTransStatus(translatedCount > 0 ? "ok" : "error");
-        if (translatedCount === 0) setTransErr("本页暂无可用译文（翻译服务可能仍在预热，请重试）");
-      }).catch(err => {
-        if (!alive) return;
-        if (attempt < 3) {
-          setTimeout(() => tryFetch(attempt + 1), 800 * attempt);
-        } else {
-          release();
-          // 保留已有译文，只标记错误状态
-          setTransStatus("error");
-          setTransErr(err instanceof Error ? err.message : String(err));
-        }
-      });
-    };
-    tryFetch(1);
-    return () => { alive = false; };
-  }, [lang, pid, meta, page, chunks, transReloadKey]);
+        setTransStatus("error");
+        setTransErr(e instanceof Error ? e.message : String(e));
+      }
+    })();
+    return () => { alive = false; if (timer) clearTimeout(timer); };
+  }, [lang, pid, meta, chunks, transReloadKey, fetchCached]);
 
   /** 参考文献含金量分析（正文提及 + 语义线索 + 章节位置）。 */
   async function analyzeRefs() {
@@ -391,13 +462,18 @@ function Inner() {
     <div className="card">
       <Empty icon="📖" title="缺少论文 id 参数"
         desc="请从文库或问答的证据链接进入阅读器。"
-        action={<a className="btn ghost" href="/">前往文库</a>} />
+        action={<><button className="btn ghost" type="button" onClick={() => router.back()}>← 返回上一步</button>
+          <a className="btn ghost" href="/">前往文库</a></>} />
     </div>
   );
   if (err) return (
     <div className="card">
-      <ErrorState title="阅读器载入失败" message={err}
-        onRetry={() => setReloadKey(k => k + 1)} />
+      <div>
+        <button className="btn ghost" type="button" onClick={() => router.back()}
+          style={{ marginBottom: 8 }}>← 返回上一步</button>
+        <ErrorState title="阅读器载入失败" message={err}
+          onRetry={() => setReloadKey(k => k + 1)} />
+      </div>
     </div>
   );
   if (!meta) return <SkeletonCard rows={7} label="正在载入论文…" />;
@@ -486,7 +562,7 @@ function Inner() {
           {valid.map((n, k) => (
             <button key={k} onClick={(e) => { e.stopPropagation(); jumpToRef(n); }}
               title={`跳转到参考文献 [${n}]`}
-              style={{ border: "none", background: "#eef2ff", color: "#4338ca",
+              style={{ border: "none", background: "#fdf0ea", color: "#d97a5e",
                 borderRadius: 3, padding: "0 2px", margin: "0 1px", fontSize: "0.78em",
                 cursor: "pointer", verticalAlign: "super", lineHeight: 1 }}>
               [{n}]
@@ -495,20 +571,6 @@ function Inner() {
         </span>
       );
     });
-  }
-
-  /** 左右两栏按滚动比例同步（避免互相触发死循环） */
-  function syncScroll(from: "left" | "right") {
-    if (!bilingual || syncLock.current) return;
-    const a = scrollerRef.current;
-    const b = rightScrollerRef.current;
-    if (!a || !b) return;
-    syncLock.current = true;
-    const src = from === "left" ? a : b;
-    const dst = from === "left" ? b : a;
-    const ratio = src.scrollTop / Math.max(1, src.scrollHeight - src.clientHeight);
-    dst.scrollTop = ratio * Math.max(1, dst.scrollHeight - dst.clientHeight);
-    setTimeout(() => { syncLock.current = false; }, 80);
   }
 
   /** 悬停翻译：开启后鼠标停留在段落上即取译文（有缓存则不重复请求） */
@@ -536,6 +598,14 @@ function Inner() {
 
   return (
     <div className="grid">
+      <div className="row" style={{ gap: 8, marginBottom: 4 }}>
+        <button className="btn ghost" type="button" onClick={() => router.back()}>
+          ← 返回上一步
+        </button>
+        <button className="btn ghost" type="button" onClick={() => router.push("/")}>
+          📚 返回文库
+        </button>
+      </div>
       <section className="card">
         <h2 style={{ marginTop: 0 }}>{meta.title}</h2>
         <div style={{ color: "var(--ink-3)", fontSize: 13 }}>
@@ -554,20 +624,32 @@ function Inner() {
           </button>
           <button className={`btn ghost ${bilingual ? "chip" : ""}`}
             onClick={() => { setBilingual(v => !v); if (!bilingual) setLang("zh"); }}
-            title="左右两栏对照，拖动任一侧自动同步滚动">
-            {bilingual ? "📖 退出左右对照" : "📖 左右对照 + 同步滚动"}
+            title="左右两栏逐段严格对齐（同一滚动容器，页码完全一致）">
+            {bilingual ? "📖 退出左右对照" : "📖 左右对照（逐段对齐）"}
           </button>
+          {bilingual && (
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6,
+              fontSize: 12, color: "var(--ink-3)" }}>
+              左右宽度
+              <input type="range" min={30} max={70} value={Math.round(split * 100)}
+                onChange={(e) => setSplit(Number(e.target.value) / 100)}
+                style={{ width: 110, accentColor: "var(--brand)" }} />
+            </label>
+          )}
           <button className={`btn ghost ${hoverOn ? "chip" : ""}`}
             onClick={() => { setHoverOn(v => !v); setHoverTip(null); }}
             title="开启后鼠标停留在段落上即可查看中文译文">
             💬 悬停翻译
           </button>
-          {lang === "zh" && transStatus === "loading" && (
-            <span className="chip" style={{ fontSize: 12 }}>⏳ 正在加载译文…</span>
+          {lang === "zh" && !transAllDone && (transDone > 0 || transStatus === "loading") && transTotal > 0 && (
+            <span className="chip" style={{ fontSize: 12 }}
+              title="译文正在逐批生成并即时显示，已出现的段落可直接阅读，翻页无需等待">
+              ⏳ 正在翻译 {Math.min(transDone, transTotal)}/{transTotal} 段 · 已用 {transElapsed.toFixed(0)}s
+            </span>
           )}
-          {lang === "zh" && transStatus === "ok" && (
+          {lang === "zh" && transAllDone && (
             <span className="chip" style={{ fontSize: 12, background: "#dcfce7", borderColor: "#22c55e" }}>
-              ✅ 译文已就绪
+              ✅ 全文译文已就绪 · 已显示 {transDone} 段 · 用时 {transElapsed.toFixed(0)}s
             </span>
           )}
           {lang === "zh" && transStatus === "error" && (
@@ -727,8 +809,8 @@ function Inner() {
             </div>
 
             {drillMsg && (
-              <div style={{ marginTop: 10, padding: 10, borderRadius: 8, background: "#eef2ff",
-                border: "1px solid #c7d2fe", fontSize: 12.5, color: "#3730a3" }}>{drillMsg}</div>
+              <div style={{ marginTop: 10, padding: 10, borderRadius: 8, background: "#fdf0ea",
+                border: "1px solid #f0d9cf", fontSize: 12.5, color: "#a35438" }}>{drillMsg}</div>
             )}
             {drillJob && (
               <div style={{ marginTop: 10, padding: 10, border: "1px solid var(--line)",
@@ -852,17 +934,15 @@ function Inner() {
           </div>
         )}
 
-        <div ref={splitWrapRef} style={{ display: bilingual ? "grid" : "block",
-          gridTemplateColumns: bilingual
-            ? `minmax(0,${split}fr) 8px minmax(0,${1 - split}fr)` : undefined,
-          gap: bilingual ? 0 : 12, marginTop: 16 }}>
-        <div ref={scrollerRef} onScroll={() => { onDocScroll(); syncScroll("left"); }}
+        {/* 单一滚动容器 + 「段落对」网格行：左格原文、右格译文同处一行、同高拉伸，
+            原文与译文逐段严格对齐、页码天然一致，从结构上杜绝错位/错页。 */}
+        <div ref={scrollerRef} onScroll={onDocScroll}
           onMouseUp={handleSelect}
           className="reader-scroll"
           style={{ position: "relative", maxHeight: "calc(100vh - 220px)", minHeight: 420,
             overflowY: "auto", background: "#fff",
             border: "1px solid var(--line)", borderRadius: 10, padding: "8px 16px",
-            lineHeight: 1.7, scrollBehavior: "smooth" }}>
+            lineHeight: 1.7 }}>
           {pageGroups.map(({ page: pg, items }) => (
             <div key={pg} id={`page-${pg}`}
               ref={(node) => {
@@ -872,64 +952,93 @@ function Inner() {
               <div style={{ position: "sticky", top: 0, zIndex: 2, background: "#fff",
                 padding: "6px 0 2px", marginBottom: 6, fontSize: 12,
                 color: "var(--ink-3)", borderBottom: "1px solid var(--line)" }}>
-                第 {pg} 页
+                第 {pg} 页{bilingual ? " · 左原文 ｜ 右译文" : ""}
               </div>
               {items.map(c => (
-                <div key={c.id} id={`c-${c.id}`}
-                  style={{ position: "relative",
-                    marginBottom: 10, borderBottom: "1px dashed var(--line)",
-                    paddingBottom: 10,
-                    background: hit === c.id ? "#fde68a" : undefined,
-                    outline: evidence && hit === c.id ? "2px solid #f59e0b" : undefined,
-                    outlineOffset: evidence && hit === c.id ? 2 : undefined,
-                    borderRadius: 6 }}>
-                  {(c.kind === "paragraph" || c.kind === "ocr") && (
-                    <button title="翻译本段" onClick={(ev) => {
-                      ev.stopPropagation();
-                      const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
-                      openAt(c.text, r.left + 4, r.bottom);
-                    }}
-                      style={{ position: "absolute", right: 0, top: 0, fontSize: 10,
-                        padding: "1px 5px", border: "1px solid var(--line)", borderRadius: 4,
-                        background: "#fff", color: "var(--ink-3)", cursor: "pointer", opacity: 0.6 }}>
-                      译
-                    </button>
-                  )}
-                  {c.kind === "heading" && <h3 style={{ fontSize: 16, margin: "8px 0 4px" }}>
-                    {c.level >= 1 ? "▶ " : ""}{c.text}</h3>}
-                  {c.kind === "table" && <TableBlock text={c.text} />}
-                  {(c.kind === "figure" || (c.kind === "caption" && FIG_CAP_RE.test(c.text))) && (
-                    <figure style={{ margin: "10px 0" }}>
-                      <img
-                        src={`${apiBase()}/api/papers/${pid}/figures/${figureNo.get(c.id)}/image`}
-                        alt={c.text || "figure"}
-                        loading="lazy"
-                        style={{ maxWidth: "100%", border: "1px solid var(--line)", borderRadius: 6 }}
-                        onError={(e) => { (e.currentTarget as HTMLImageElement).style.opacity = "0.25"; }}
-                      />
-                      {c.text && c.text !== "[Figure]" && (
-                        <figcaption style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 4 }}>
-                          图 {figureNo.get(c.id)}：{c.text}
-                        </figcaption>
+                <div key={c.id} style={{ display: "grid",
+                  gridTemplateColumns: bilingual
+                    ? `minmax(0,${split}fr) minmax(0,${1 - split}fr)` : "1fr",
+                  alignItems: "stretch",
+                  borderBottom: "1px dashed var(--line)",
+                  paddingBottom: 10, marginBottom: 10 }}>
+                  <div id={`c-${c.id}`}
+                    style={{ position: "relative",
+                      paddingRight: bilingual ? 12 : 0,
+                      background: hit === c.id ? "#fde68a" : undefined,
+                      outline: evidence && hit === c.id ? "2px solid #f59e0b" : undefined,
+                      outlineOffset: evidence && hit === c.id ? 2 : undefined,
+                      borderRadius: 6 }}>
+                    {(c.kind === "paragraph" || c.kind === "ocr") && (
+                      <button title="翻译本段" onClick={(ev) => {
+                        ev.stopPropagation();
+                        const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+                        openAt(c.text, r.left + 4, r.bottom);
+                      }}
+                        style={{ position: "absolute", right: 0, top: 0, fontSize: 10,
+                          padding: "1px 5px", border: "1px solid var(--line)", borderRadius: 4,
+                          background: "#fff", color: "var(--ink-3)", cursor: "pointer", opacity: 0.6 }}>
+                        译
+                      </button>
+                    )}
+                    {c.kind === "heading" && <h3 style={{ fontSize: 16, margin: "8px 0 4px" }}>
+                      {c.level >= 1 ? "▶ " : ""}{c.text}</h3>}
+                    {c.kind === "table" && <TableBlock text={c.text} />}
+                    {(c.kind === "figure" || (c.kind === "caption" && FIG_CAP_RE.test(c.text))) && (
+                      <figure style={{ margin: "10px 0" }}>
+                        <img
+                          src={`${apiBase()}/api/papers/${pid}/figures/${figureNo.get(c.id)}/image`}
+                          alt={c.text || "figure"}
+                          loading="lazy"
+                          style={{ maxWidth: "100%", border: "1px solid var(--line)", borderRadius: 6 }}
+                          onError={(e) => { (e.currentTarget as HTMLImageElement).style.opacity = "0.25"; }}
+                        />
+                        {c.text && c.text !== "[Figure]" && (
+                          <figcaption style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 4 }}>
+                            图 {figureNo.get(c.id)}：{c.text}
+                          </figcaption>
+                        )}
+                      </figure>
+                    )}
+                    {c.kind === "formula" && <div style={{ fontFamily: "ui-monospace, monospace",
+                      fontSize: 13, background: "#f8fafc", padding: 6, borderRadius: 6 }}>{c.text}</div>}
+                    {c.kind === "caption" && !FIG_CAP_RE.test(c.text) && (
+                      <div style={{ fontStyle: "italic", fontSize: 13, color: "var(--ink-3)" }}>
+                        {c.text}</div>
+                    )}
+                    {(c.kind === "paragraph" || c.kind === "ocr") && (
+                      <p style={{ margin: 0 }}
+                        onMouseEnter={(e) => hoverTranslate(c, e)}
+                        onMouseLeave={() => setHoverTip(null)}>
+                        {renderCitations(c.text)}
+                      </p>
+                    )}
+                    {lang === "zh" && trans[c.id] && c.kind !== "heading" && c.kind !== "caption" && (
+                      <div style={{ marginTop: 4, color: "var(--ink-3)", fontSize: 13 }}>
+                        🇨🇳 {trans[c.id]}
+                      </div>
+                    )}
+                  </div>
+                  {bilingual && (
+                    <div id={`t-${c.id}`} style={{ paddingLeft: 12,
+                      borderLeft: "1px dashed var(--line)",
+                      background: hit === c.id ? "#fef3c7" : undefined, borderRadius: 6 }}>
+                      {c.kind === "heading" ? (
+                        <h3 style={{ fontSize: 15, margin: "6px 0 4px" }}>{c.text}</h3>
+                      ) : (c.kind === "table" || c.kind === "formula") ? (
+                        <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                          （表格 / 公式保留原文）
+                        </div>
+                      ) : (c.kind === "figure" || (c.kind === "caption" && FIG_CAP_RE.test(c.text))) ? (
+                        <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
+                          （插图保留原文，见图注译文）
+                        </div>
+                      ) : (
+                        <p style={{ margin: 0, fontSize: 14, color: trans[c.id] ? undefined : "var(--ink-3)" }}>
+                          {trans[c.id] || (lang === "zh"
+                            ? "⏳ 该段翻译中，译好即显示"
+                            : "已关闭中文译文")}
+                        </p>
                       )}
-                    </figure>
-                  )}
-                  {c.kind === "formula" && <div style={{ fontFamily: "ui-monospace, monospace",
-                    fontSize: 13, background: "#f8fafc", padding: 6, borderRadius: 6 }}>{c.text}</div>}
-                  {c.kind === "caption" && !FIG_CAP_RE.test(c.text) && (
-                    <div style={{ fontStyle: "italic", fontSize: 13, color: "var(--ink-3)" }}>
-                      {c.text}</div>
-                  )}
-                  {(c.kind === "paragraph" || c.kind === "ocr") && (
-                    <p style={{ margin: 0 }}
-                      onMouseEnter={(e) => hoverTranslate(c, e)}
-                      onMouseLeave={() => setHoverTip(null)}>
-                      {renderCitations(c.text)}
-                    </p>
-                  )}
-                  {lang === "zh" && trans[c.id] && c.kind !== "heading" && c.kind !== "caption" && (
-                    <div style={{ marginTop: 4, color: "var(--ink-3)", fontSize: 13 }}>
-                      🇨🇳 {trans[c.id]}
                     </div>
                   )}
                 </div>
@@ -940,53 +1049,6 @@ function Inner() {
             <Empty compact icon="🔍" title="本文没有可解析文本"
               desc="可能是扫描件或纯图片 PDF；可尝试重新上传，系统会自动启用 OCR。"
               />
-          )}
-        </div>
-
-          {bilingual && (
-            <div role="separator" aria-orientation="vertical"
-              title="拖动调整左右栏宽度（双击复位）"
-              onMouseDown={(ev) => { ev.preventDefault(); setDragging(true); }}
-              onDoubleClick={() => setSplit(0.5)}
-              style={{ cursor: "col-resize", display: "flex", alignItems: "center",
-                justifyContent: "center", borderRadius: 6,
-                background: dragging ? "var(--brand)" : "#e2e8f0" }}>
-              <span style={{ width: 2, height: 40, background: "#fff", borderRadius: 1 }} />
-            </div>
-          )}
-
-          {bilingual && (
-            <div ref={rightScrollerRef} onScroll={() => syncScroll("right")}
-              style={{ maxHeight: "calc(100vh - 220px)", minHeight: 420, overflowY: "auto",
-                background: "#fcfcff", border: "1px solid var(--line)", borderRadius: 10,
-                padding: "8px 16px", lineHeight: 1.8 }}>
-              {pageGroups.map(({ page: pg, items }) => (
-                <div key={pg}>
-                  <div style={{ position: "sticky", top: 0, zIndex: 2, background: "#fcfcff",
-                    padding: "6px 0 2px", marginBottom: 6, fontSize: 12,
-                    color: "var(--ink-3)", borderBottom: "1px solid var(--line)" }}>
-                    第 {pg} 页 · 中文译文
-                  </div>
-                  {items.map(c => (
-                    <div key={c.id} style={{ marginBottom: 10, paddingBottom: 10,
-                      borderBottom: "1px dashed var(--line)",
-                      background: hit === c.id ? "#fef3c7" : undefined, borderRadius: 6 }}>
-                      {c.kind === "heading" ? (
-                        <h3 style={{ fontSize: 15, margin: "6px 0 4px" }}>{c.text}</h3>
-                      ) : (c.kind === "table" || c.kind === "formula") ? (
-                        <div style={{ fontSize: 12, color: "var(--ink-3)" }}>
-                          （表格 / 公式保留原文）
-                        </div>
-                      ) : (
-                        <p style={{ margin: 0, fontSize: 14 }}>
-                          {trans[c.id] || (lang === "zh" ? "译文加载中…" : "已关闭中文译文")}
-                        </p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              ))}
-            </div>
           )}
         </div>
       </section>

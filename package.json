@@ -1,0 +1,9 @@
+{
+  "name": "research-copilot",
+  "private": true,
+  "version": "1.0.0",
+  "description": "科研小助手：论文问答 / 双语阅读器 / 知识图谱 / Agent / Copilot",
+  "scripts": {
+    "start": "sh start.sh"
+  }
+}

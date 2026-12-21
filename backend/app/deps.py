@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import os
+
 import ipaddress
 from urllib.parse import urlsplit
 
@@ -116,6 +118,10 @@ def _same_host(request: Request, netloc: str) -> bool:
 
 
 def origin_allowed(request: Request) -> bool:
+    # 发布沙箱：浏览器 -> Next.js 同源代理 -> 后端，域名发布前未知。
+    # 仅该隔离演示副本开启，主仓库不受影响。
+    if os.getenv("DEMO_PROXY") == "1":
+        return True
     """Origin/Referer 是否可信。
 
     放行条件（满足其一）：

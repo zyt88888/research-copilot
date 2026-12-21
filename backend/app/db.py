@@ -263,6 +263,12 @@ CREATE TABLE IF NOT EXISTS jobs (
     finished_at TEXT,
     updated_at TEXT NOT NULL DEFAULT ''
 );
+-- 运行时 AI 配置：密钥只存在于服务端数据库，前端只拿到脱敏视图。
+-- 这样演示环境不再写死 LLM_API_KEY=""，填写密钥后无需改代码/重启即可启用。
+CREATE TABLE IF NOT EXISTS app_config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_chunks_paper ON chunks(paper_id, seq);
 CREATE INDEX IF NOT EXISTS idx_refs_paper ON refs(paper_id);
@@ -498,6 +504,11 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 -- content_hash 唯一索引在 init_db() 中按数据现状创建（有历史重复时降级为普通索引）
 CREATE UNIQUE INDEX IF NOT EXISTS uq_trans_chunk_lang ON translations(chunk_id, lang);
+-- 运行时 AI 配置（与 SQLite 版一致）
+CREATE TABLE IF NOT EXISTS app_config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_vcodes_lookup ON verification_codes(account, purpose, sent_at DESC);

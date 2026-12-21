@@ -11,6 +11,7 @@ import re
 import threading
 
 from ..settings import DATA_DIR
+from . import academic_terms
 
 _MODEL = "Helsinki-NLP/opus-mt-en-zh"
 _lock = threading.Lock()
@@ -24,6 +25,8 @@ _TERMS = (
     ("多头关注", "多头注意力"), ("多头注意", "多头注意力"),
     ("注意机制", "注意力机制"), ("关注机制", "注意力机制"),
     ("闪电注意", "FlashAttention"), ("电磁电磁", "FlashAttention"),
+    ("自省机制", "自注意力机制"), ("自留机制", "自注意力机制"),
+    ("交叉注意", "交叉注意力"),
     ("变压器", "Transformer"), ("平铺", "分块"),
     ("记忆", "内存"),
 )
@@ -31,8 +34,13 @@ _TERMS = (
 
 def _fix_terms(text: str) -> str:
     for a, b in _TERMS:
-        text = text.replace(a, b)
-    return text
+        # "交叉注意" 这类前缀不能在已经是 "交叉注意力" 上再补一个 "力"
+        if b.startswith(a) and a.endswith(("注意", "关注")):
+            text = re.sub(re.escape(a) + r"(?!力)", b, text)
+        else:
+            text = text.replace(a, b)
+    # 统一修复历史缓存/其它路径里已知的学术名词误译
+    return academic_terms.repair_translation(text)
 
 
 # 退化输出检测：NMT 在「纯人名列表」「无标点长串」上容易陷入重复循环，
@@ -40,15 +48,60 @@ def _fix_terms(text: str) -> str:
 _REPEAT_CHAR = re.compile(r"(.)\1{5,}")
 _REPEAT_NGRAM = re.compile(r"(.{2,4}?)\1{3,}")
 
+# 非自然语言输入：引用编号/页码标记/单字符/纯符号/OCR 碎片。
+# NMT 对这类输入会强行"翻译"出毫无意义的乱码（实测 "([1]) 3. 0.00c4 d282c903))24"
+# → "([1]) 3.0.00c4 d282 c903)24"、"O - ?" → "- O? - 欧?"），
+# 必须在送模型之前拦截——这类内容本来就不该翻译，保留原文才是对的。
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+_WORD = re.compile(r"[A-Za-z]{2,}")
+_CHINESE_STOP = set("，。！？；：、（）《》“”‘’—…·")
+
+
+def _linguistic_ratio(text: str) -> tuple[float, int]:
+    """返回 (可译语言字符占比, 有效词数)。可译 = 中日韩汉字 或 2 字母以上英文单词。"""
+    if not text:
+        return 0.0, 0
+    cjk = len(_CJK.findall(text))
+    words = sum(len(w) for w in _WORD.findall(text))
+    meaningful = cjk + words
+    # 去掉所有空白与常见标点后的"字符总数"作为分母，数字/符号占比高则比例低
+    total = len(re.sub(r"[\s\W_]", "", text, flags=re.UNICODE))
+    if total == 0:
+        return 0.0, 0
+    return meaningful / total, len(_WORD.findall(text)) + cjk
+
+
+def is_untranslatable(text: str) -> bool:
+    """判断是否为不该送 NMT 的碎片：几乎无可读字词、数字/符号占绝对多数。"""
+    if not text or not text.strip():
+        return True
+    ratio, units = _linguistic_ratio(text)
+    # 没有任何可读词，或可读内容占比不到 35%（如 "([1]) 3. 0.00c4 d282c903))24"）
+    if units == 0 or ratio < 0.35:
+        return True
+    return False
+
 
 def is_degenerate(source: str, output: str) -> bool:
-    """判断译文是否为重复循环 / 长度异常的垃圾输出。空串不算退化（按未翻译处理）。"""
+    """判断译文是否为垃圾输出：重复循环、长度异常，或"数字/符号碎片被翻译成中文"。"""
     if not output.strip():
         return False
     if _REPEAT_CHAR.search(output) or _REPEAT_NGRAM.search(output):
         return True
     # 中文译文通常明显短于英文原文，长度暴涨说明模型跑飞了
-    return len(output) > max(80, len(source) * 3)
+    if len(output) > max(80, len(source) * 3):
+        return True
+    # 输出侧同样拦截：译文里若几乎全是数字/符号，或可读语言占比过低，
+    # 说明模型只是在复述输入片段（如 "() 1. § p181004805) 5)"），不是译文。
+    # 注意阈值比输入侧宽松，避免误杀含数字的正常学术句（如 "[12] 方法被提出"）。
+    ratio, units = _linguistic_ratio(output)
+    if units == 0 or ratio < 0.25:
+        return True
+    # 正常输入却只译出 1 个可读字/词（如 "- O? - 欧?"），也是跑飞
+    src_ratio, src_units = _linguistic_ratio(source)
+    if src_units >= 3 and units <= 1:
+        return True
+    return False
 
 
 def looks_like_name_list(text: str) -> bool:
@@ -82,6 +135,43 @@ def _translate_segments(tok, mdl, src: str) -> str:
         return ""
     outs = _generate(tok, mdl, [p[:300] for p in parts], 1.4, 3)
     return "，".join(s.strip() for s in outs if s.strip())
+
+
+def _translate_with_terms(tok, mdl, src: str) -> str:
+    """术语分段翻译：学术名词用规范译法，只把连接性散文送 NMT。
+
+    这比「占位符 → NMT → 还原」更稳：NMT 根本看不到 self-attention /
+    Transformer / BERT 这些词，也就没有机会把它们译成「自己注意 / 变形器」。
+    散文段独立翻译后按原顺序拼回；单段退化时保留原文，不产生乱码。
+    """
+    segments = academic_terms.split_segments(src)
+    prose_idx = [i for i, (kind, text) in enumerate(segments)
+                 if kind == "prose" and text.strip() and not is_untranslatable(text)]
+    if not prose_idx:
+        return academic_terms.render_fragment(src)
+    texts = [segments[i][1][:600] for i in prose_idx]
+    raw = _generate(tok, mdl, texts, 1.25, 3)
+    translated: dict[int, str] = {}
+    for i, source, out in zip(prose_idx, texts, raw):
+        out = out.strip()
+        if is_degenerate(source, out):
+            retry = _generate(tok, mdl, [source], 1.6, 2)[0].strip()
+            out = "" if is_degenerate(source, retry) else retry
+        translated[i] = out
+    pieces: list[str] = []
+    for i, (kind, text) in enumerate(segments):
+        if kind == "term":
+            pieces.append(academic_terms.canonical_text(text))
+        elif i in translated and translated[i]:
+            pieces.append(translated[i])
+        else:
+            # 纯标点/空格/无法翻译的碎片：原样保留，绝不编造
+            pieces.append(text)
+    result = "".join(pieces)
+    # 英文术语与中文之间补空格，避免 "自注意力机制" 前后粘连
+    result = re.sub(r"(?<=[一-龥])(?=[A-Za-z])", " ", result)
+    result = re.sub(r"(?<=[A-Za-z])(?=[一-龥])", " ", result)
+    return re.sub(r"\s{2,}", " ", result).strip()
 
 
 def _translate_prose(tok, mdl, src: str) -> str:
@@ -156,11 +246,19 @@ def translate(texts: list[str], batch_size: int = 8) -> list[str] | None:
         for i in range(0, len(texts), batch_size):
             group = texts[i:i + batch_size]
             results = [""] * len(group)
-            namey = [j for j, t in enumerate(group) if looks_like_name_list(t)]
+            # 第一道防线：数字/符号碎片等本来就不该翻译，直接跳过，
+            # 避免 NMT 编造出 "- O? - 欧?" 这类乱码冒充译文。
+            namey = [j for j, t in enumerate(group)
+                     if looks_like_name_list(t) or is_untranslatable(t)]
             usable = [j for j, t in enumerate(group) if j not in namey]
             for j in namey:
                 # 列表型段落只翻其中的完整句子，不编造人名
                 results[j] = _fix_terms(_translate_prose(tok, mdl, group[j]))
+            # 含学术术语的文本走分段翻译，术语不进模型
+            termy = [j for j in usable if academic_terms.contains_term(group[j])]
+            for j in termy:
+                results[j] = _fix_terms(_translate_with_terms(tok, mdl, group[j][:1200]))
+            usable = [j for j in usable if j not in termy]
             if not usable:
                 out.extend(results)
                 continue

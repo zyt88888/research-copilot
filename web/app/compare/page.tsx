@@ -2,10 +2,12 @@
 import { apiBase } from "../../lib/apiBase";
 import { useEffect, useState } from "react";
 import { Empty, ErrorState, Skeleton } from "../../components/State";
+import { PaperCascadeSelect } from "../../components/PaperCascade";
 
 type Paper = {
   id: string; title: string; authors: string[]; year: number | null;
   venue?: string; num_pages: number; arxiv_id?: string | null;
+  category?: string | null; subcategory?: string | null;
 };
 
 type Diff = {
@@ -119,30 +121,16 @@ export default function ComparePage() {
         <p style={{ color: "var(--ink-3)", fontSize: 13 }}>
           选两篇论文，系统会给出章节结构差异、正文相似度、以及（可选）LLM 多维对比。
         </p>
-        <div className="row grow" style={{ marginTop: 12, gap: 10 }}>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 12, color: "var(--ink-3)", marginBottom: 4 }}>旧版 / 基线</div>
-            <select style={{ width: "100%", padding: 8, borderRadius: 6, border: "1px solid var(--line)" }}
-              value={oldId} onChange={(e) => setOldId(e.target.value)}>
-              <option value="">— 选论文 —</option>
-              {papers.map(p => (
-                <option key={p.id} value={p.id} disabled={p.id === newId}>
-                  {p.title} {p.arxiv_id ? `(${p.arxiv_id})` : ""} · {p.year || "n.d."}
-                </option>
-              ))}
-            </select>
+        <div className="row grow" style={{ marginTop: 12, gap: 16, alignItems: "flex-start" }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>旧版 / 基线</div>
+            <PaperCascadeSelect papers={papers} value={oldId} onChange={setOldId}
+              disabledId={newId} compact />
           </div>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 12, color: "var(--ink-3)", marginBottom: 4 }}>新版 / 对比</div>
-            <select style={{ width: "100%", padding: 8, borderRadius: 6, border: "1px solid var(--line)" }}
-              value={newId} onChange={(e) => setNewId(e.target.value)}>
-              <option value="">— 选论文 —</option>
-              {papers.map(p => (
-                <option key={p.id} value={p.id} disabled={p.id === oldId}>
-                  {p.title} {p.arxiv_id ? `(${p.arxiv_id})` : ""} · {p.year || "n.d."}
-                </option>
-              ))}
-            </select>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>新版 / 对比</div>
+            <PaperCascadeSelect papers={papers} value={newId} onChange={setNewId}
+              disabledId={oldId} compact />
           </div>
         </div>
         <div className="row" style={{ marginTop: 12, gap: 8 }}>

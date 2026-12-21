@@ -204,6 +204,23 @@ def update_category(paper_id: str, payload: dict,
             "subcategory": sub, "category_source": "manual"}
 
 
+@router.post("/{paper_id}/reclassify")
+def reclassify(paper_id: str, user: dict = Depends(get_current_user)):
+    """按标题/摘要/章节重新识别分类。
+
+    不覆盖用户手动指定（classify_paper 内部检查 category_source='manual'）。
+    返回命中的规则与置信度，前端可把「为什么这么分」展示给用户。
+    """
+    if not store.paper_meta(user["id"], paper_id, columns="id"):
+        raise HTTPException(status_code=404, detail="论文不存在")
+    result = classify.classify_paper(user["id"], paper_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="论文不存在")
+    store.bump_graph_version(user["id"])
+    store.reset_list_cache(user["id"])
+    return result
+
+
 @router.get("/stats")
 def stats(user: dict = Depends(get_current_user)):
     """单条聚合 SQL：不再逐篇 chunks_of() 全量读入 Python，也不触发 BM25 索引构建。

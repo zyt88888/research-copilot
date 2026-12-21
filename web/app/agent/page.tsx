@@ -4,6 +4,7 @@ import { apiFetch, errorMessage } from "../../lib/http";
 import ConfirmDanger from "../../components/ConfirmDanger";
 import { useEffect, useState } from "react";
 import { Empty, ErrorState, Skeleton } from "../../components/State";
+import { renderMdLite } from "../../lib/mdLite";
 
 type Event = { type: string; [k: string]: any };
 
@@ -28,9 +29,15 @@ export default function AgentPage() {
   const [running, setRunning] = useState(false);
   const [offline, setOffline] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // 最终结论双语：后端产出中文原文，点按钮再生成英文译文并列显示
+  const [conclEn, setConclEn] = useState<string[]>([]);
+  const [conclShowEn, setConclShowEn] = useState(false);
+  const [conclLoading, setConclLoading] = useState(false);
+  const [conclNotice, setConclNotice] = useState<string | null>(null);
 
   async function run() {
     setRunning(true); setEvents([]); setErr(null);
+    setConclEn([]); setConclShowEn(false); setConclLoading(false); setConclNotice(null);
     try {
       const resp = await fetch(`${apiBase()}/api/agent/run`, {
         method: "POST", headers: { "content-type": "application/json" },
@@ -75,6 +82,34 @@ export default function AgentPage() {
   const planTitle = events.find(e => e.type === "plan");
   const specialist = events.find(e => e.type === "plan")?.specialist
     || events.find(e => e.type === "start")?.specialist;
+
+  const conclParas = (tokens || finalAnswer || "").split(/\n{2,}/).filter((p: string) => p.trim());
+
+  async function toggleConclEn() {
+    if (conclShowEn) { setConclShowEn(false); return; }
+    if (conclEn.length) { setConclShowEn(true); return; }
+    if (!conclParas.length) { setConclShowEn(true); return; }
+    setConclLoading(true); setConclNotice(null);
+    try {
+      const res = await Promise.all(conclParas.map(async (p) => {
+        try {
+          const r = await fetch(`${apiBase()}/api/translate`, {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ mode: "text", text: p, target: "en" }),
+          });
+          if (!r.ok) return { text: "", notice: `HTTP ${r.status}` };
+          const j = await r.json();
+          return { text: j.text || j.translation || "", notice: j.notice || "" };
+        } catch (e: any) { return { text: "", notice: String(e?.message || e) }; }
+      }));
+      const texts = res.map((x) => x.text);
+      const notice = res.find((x) => x.notice)?.notice || "";
+      setConclEn(texts);
+      // 全部段落都没拿到译文时给出原因，而不是显示空白
+      setConclNotice(texts.some((t) => t && t.trim()) ? "" : (notice || "暂时无法生成英文译文"));
+      setConclShowEn(true);
+    } finally { setConclLoading(false); }
+  }
 
   return (
     <div className="grid">
@@ -133,7 +168,7 @@ export default function AgentPage() {
               🧭 规划与工具调用链
               {specialist?.label && (
                 <span className="chip" title={specialist.role}
-                  style={{ marginLeft: 8, background: "#eef2ff", borderColor: "#c7d2fe" }}>
+                  style={{ marginLeft: 8, background: "#fdf0ea", borderColor: "#f0d9cf" }}>
                   🎓 {specialist.label}
                 </span>
               )}
@@ -161,16 +196,32 @@ export default function AgentPage() {
             )}
 
             <div style={{ marginTop: 10 }}>
-              {events.filter(e => e.type === "step_start").map((e, i) => (
-                <div key={i} style={{ margin: "6px 0", padding: "6px 10px",
-                  border: "1px solid var(--line)", borderRadius: 8, fontSize: 13 }}>
-                  <strong>Step {e.index}.</strong> {e.title}
-                  <span className="chip" style={{ marginLeft: 8 }}>{e.tool}</span>
-                </div>
-              ))}
+              {events.filter(e => e.type === "step_start").map((e, i) => {
+                const finished = events.find(v => v.type === "tool_result" && v.index === e.index);
+                const ms = finished?.at && e.at
+                  ? Math.max(0, new Date(finished.at).getTime() - new Date(e.at).getTime()) : null;
+                return (
+                  <div key={i} style={{ margin: "6px 0", padding: "6px 10px",
+                    border: "1px solid var(--line)", borderRadius: 8, fontSize: 13 }}>
+                    <strong>Step {e.index}.</strong> {e.title}
+                    <span className="chip" style={{ marginLeft: 8 }}>{e.tool}</span>
+                    <span className="chip" style={{ marginLeft: 6,
+                      color: finished ? (finished.ok === false ? "var(--err)" : "var(--ok)") : "var(--ink-3)" }}>
+                      {finished ? (finished.ok === false ? "失败" : "完成") : "执行中"}
+                    </span>
+                    {ms !== null && <span style={{ marginLeft: 8, color: "var(--ink-3)", fontSize: 12 }}>{ms} ms</span>}
+                    {e.thought && <div style={{ marginTop: 4, color: "var(--ink-3)", fontSize: 12 }}>💭 {e.thought}</div>}
+                    {e.args && Object.keys(e.args).length > 0 && (
+                      <div style={{ marginTop: 4, color: "var(--ink-3)", fontSize: 11.5 }}>
+                        参数 <code>{JSON.stringify(e.args).slice(0, 160)}</code>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
               {events.filter(e => e.type === "tool_result").map((e, i) => (
                 <details key={i} style={{ marginBottom: 6, fontSize: 12 }}>
-                  <summary>📤 {e.tool} 返回</summary>
+                  <summary>📤 Step {e.index} · {e.tool} 返回{e.ok === false ? "（失败）" : ""}</summary>
                   <pre style={{ background: "#f8fafc", padding: 8, borderRadius: 6,
                     fontSize: 12, maxHeight: 240, overflow: "auto" }}>
 {JSON.stringify(e.result, null, 2).slice(0, 1500)}
@@ -190,11 +241,34 @@ export default function AgentPage() {
           </section>
 
           <section className="card">
-            <h3 style={{ marginTop: 0 }}>💡 最终结论</h3>
+            <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+              <h3 style={{ margin: 0 }}>💡 最终结论</h3>
+              {(tokens || finalAnswer) && (
+                <button className="btn ghost" style={{ padding: "2px 10px", fontSize: 12 }}
+                  onClick={toggleConclEn} disabled={conclLoading}>
+                  {conclLoading ? "⏳ 翻译中…" : conclShowEn ? "🙈 隐藏英文译文" : "🌐 显示英文译文"}
+                </button>
+              )}
+            </div>
             {running && !tokens && !finalAnswer ? (
               <div style={{ marginTop: 12 }}><Skeleton rows={4} /></div>
             ) : tokens || finalAnswer ? (
-              <div className="answer" style={{ marginTop: 12 }}>{tokens || finalAnswer}</div>
+              <div className="answer" style={{ marginTop: 12 }}>
+                {conclNotice && (
+                  <div style={{ marginTop: 8, fontSize: 12.5, color: "var(--ink-3)" }}>{conclNotice}</div>
+                )}
+                {conclParas.map((p, i) => (
+                  <div key={i} style={{ marginBottom: conclShowEn && conclEn[i] && conclEn[i] !== p ? 16 : 0 }}>
+                    {renderMdLite(p)}
+                    {conclShowEn && conclEn[i] && conclEn[i] !== p && (
+                      <div style={{ marginTop: 4, color: "var(--ink-3)", fontSize: 13, paddingLeft: 8,
+                        borderLeft: "3px solid var(--brand)" }}>
+                        🇬🇧 {renderMdLite(conclEn[i])}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
             ) : (
               <Empty compact icon="💡" title="等待执行"
                 desc="运行结束后，这里会显示 Agent 汇总的最终结论。" />
@@ -320,8 +394,8 @@ function HistoryPanel() {
               {detail.final_text && (
                 <details open style={{ marginBottom: 12 }}>
                   <summary><strong>💡 最终结论</strong></summary>
-                  <div className="answer" style={{ marginTop: 8, whiteSpace: "pre-wrap" }}>
-                    {detail.final_text}
+                  <div className="answer" style={{ marginTop: 8 }}>
+                    {renderMdLite(detail.final_text)}
                   </div>
                 </details>
               )}

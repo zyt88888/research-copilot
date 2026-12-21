@@ -1,0 +1,60 @@
+# 竞赛提交速查表（README 精简版）
+
+> 本文件汇总大赛 2.1 / 2.2 / 2.3 / 2.4 的提交项与当前状态。详细技术说明见 `README.md`，技术文档见 `docs/tech-doc.pdf`。
+
+## 一、材料状态总览
+
+| 提交项 | 大赛要求 | 文件位置 | 状态 |
+|---|---|---|---|
+| 代码仓库 | GitHub / Gitee，Public，完整 Git 历史 | 远端地址见 README 头部；本地 `git log` 40+ 提交 | ✅ 代码就绪 / ⚠️ 地址待填 |
+| 代码规范 | 结构清晰、有效注释、主流规范 | `backend/`（Python 类型标注 + docstring）、`web/`（Next.js 14 + TS） | ✅ |
+| README | 项目介绍、技术架构、安装运行、团队信息 | `README.md` | ✅ |
+| 环境配置 | 环境变量模板 + 依赖清单 | `backend/.env.example`、`backend/requirements.txt`、`web/package.json` + 锁文件 | ✅ |
+| 技术文档 | PDF，≤30 页，含 AI 选型与创新点 | `docs/tech-doc.pdf`（25 页，v1.1） | ✅ |
+| 演示视频 | 5–8 分钟，MP4，≥1080p，普通话 | `docs/demo-video-script.md`（分镜 + 讲解词）；成片待录制 | ⚠️ 成片待录制 |
+| 在线演示 | 公网可访问，评审期可用 | 地址见 README 头部 | ⚠️ 地址待填 |
+| 体验账号 | 需登录时提供评审专用账号 | 见 README 头部 | ⚠️ 账号待填 |
+| 敏感信息 | 不得出现密钥，须用环境变量 | 已扫描：源码无硬编码 Key，模板全为空 | ✅ |
+
+## 二、需要你补充的三项（内容已就绪，只差信息/录制）
+
+1. **仓库地址 + 在线演示地址 + 评审体验账号**：你确认已有，请把具体地址/账号发我，我写入 README 头部、技术文档封面与速查表，并核对可访问性。
+   - 仓库地址格式示例：`https://github.com/<你的账号>/research-copilot`
+   - 演示地址：你给的 `https://research-copilot-demo.app.workbuddy.host/login?next=%2F` 从我这边返回 403，请确认是否需要在浏览器登录态下访问，或提供可直接打开的链接。
+   - 体验账号：手机号 + 密码（或本地演示账号）。
+
+2. **演示视频成片**：按 `docs/demo-video-script.md` 录制（约 6 分 40 秒，9 段，含逐段讲解词与画面操作），导出为 `docs/demo-video-1080p.mp4`。脚本已按评分点设计，重点覆盖：数据库层分页分类、抗幻觉 RAG、PageRank 图谱、CSV→TikZ/Mermaid、多专家 Agent。
+
+3. **团队信息**：已按个人赛实名填写（见 README §12）：参赛者 张郁婷，指导教师 刘天强。✅
+
+## 三、本地复现演示数据（已随包提供）
+
+`data/demo/` 内含预置演示库（23 篇论文 / 8,527 切片 / 1,139 参考文献 / 796 译文）与对应 PDF、缩略图，用 `demo@local` 账号即可看到完整数据：
+
+```bash
+cd backend
+DATA_DIR=../data/demo DB_PATH=../data/demo/app.db \
+  python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+# 前端见 README §7.0；打开 /login，账号 demo@local，密码 Demo1234!（仅本地演示）
+```
+
+> 注：仓库根目录的 `data/app.db` 为空库，是**线上多用户部署**的正确初始状态（每位注册者从空库开始）；演示数据单独放在 `data/demo/`，两者不冲突。
+
+## 四、本次改造已完成
+
+- **数据库层分页与分类**：已核实代码实现完整（SQL `WHERE` 下推 + `LIMIT/OFFSET` 游标 + `COUNT(*) OVER()` + 复合索引 + 瘦字段 + 分桶缓存），并在技术文档 §3.2.1 与 README 中补写说明，作为竞赛加分点明确呈现。前端确认走 API 游标翻页，无全量拉取绕过。
+- **README**：团队信息改匿名表述；修正失效的视频/评分映射引用；新增 §14 提交材料自查清单。
+- **技术文档**：v1.0 → v1.1，更新封面/目录/数据模型（新增数据库分页分类）/创新点（T8）/测试与部署/总结/附录，重新生成 25 页 PDF（≤30 页）。
+- **演示视频脚本**：新建 `docs/demo-video-script.md`，5–8 分钟分镜 + 逐段讲解词 + 录制自查清单。
+- **提交规范文件**：补齐 README、`.env.example`、`docker-compose.yml`、Dockerfile、LICENSE、`.gitignore`，并做敏感信息扫描（无硬编码密钥）。
+
+## 五、技术文档与评分标准对应（节选）
+
+| 评分维度 | 权重 | 文档/代码落点 |
+|---|---|---|
+| Agent 与大模型技术深度 | 35% | 文档 §4 / §5.7 / §7；`backend/app/services/agent.py`（Task Planning、多专家路由、function calling、SSE、可回放） |
+| 科研场景创新性 | 25% | 文档 §5.5 / §7；`graph.py`（PageRank/Centrality）、`dedup.py`（语义去重/版本比对）、双向联动阅读 |
+| 全栈工程质量与鲁棒性 | 10% | 文档 §3 / §6；TypeScript/Python、Docker、数据库层分页分类、离线降级 |
+| 科研实用性与业务闭环 | 10% | 文档 §5 / §6；六模块闭环、扫描件识别、CSV→TikZ/Mermaid |
+| 学术级 UI/UX | 10% | 双栏对照、标题树、Token 级流式、Agent 思考可视化 |
+| 学术价值与应用广度 | 10% | 匿名团队、模块化架构、开源许可（LICENSE）、可扩展部署 |
