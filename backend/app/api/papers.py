@@ -143,10 +143,11 @@ def list_(request: Request, q: str | None = None, category: str | None = None,
     `is_scanned` 是否扫描件，均为可选筛选；`limit` 默认 30、上限 100；`cursor`
     是上一页返回的 `next_cursor`（已展示条数的十进制串，为空表示从头开始）。
 
-    `per_category` 是「每类最多几篇」（默认不传=不限制；前端裸列表传 5）。
-    关键语义：**只在没有任何筛选条件生效时才限量**——此时 SQL 用窗口函数按
-    一级学科分组各取前 N 篇；一旦带了 q/category/subcategory/year/status/
-    has_translation/is_scanned 任一筛选，限量自动失效，返回该条件下全部命中。
+    `per_category` 是「每类最多几篇」（默认不传=不限制；前端概览模式传 5）。
+    关键语义：**只在没有任何下钻条件生效时才限量**——此时 SQL 用窗口函数按
+    一级学科分组各取前 N 篇；`category`（一级学科）只是「看哪一类」，不算下钻，
+    选中某类时该类仍每类最多 N 篇；一旦带了 q/subcategory/year/status/
+    has_translation/is_scanned 任一下钻条件，限量自动失效，返回该条件下全部命中。
     这正是「默认按类概览、想看具体某篇再加筛选条件」的交互。
     """
     if "gzip" in (request.headers.get("accept-encoding") or "").lower():

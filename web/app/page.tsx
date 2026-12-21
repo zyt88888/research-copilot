@@ -145,9 +145,11 @@ export default function LibraryPage() {
     } finally { setArxivBusy(false); }
   }
 
-  // 是否处于「裸列表」：没有任何筛选条件时才按一级学科每类最多 5 篇概览。
-  const isBare = !q.trim() && category === "all" && !subcategory && !year
-    && !paperStatus && hasTranslation === null && isScanned === null;
+  // 是否处于「概览模式」：没有任何下钻条件时，按一级学科每类最多 5 篇。
+  // 一级学科本身只是「看哪一类」的切换，不算筛选——选中「计算机科学」
+  // 依然是概览（该类最多 5 篇），不会把整类一次铺开。
+  const isBare = !q.trim() && !subcategory && !year && !paperStatus
+    && hasTranslation === null && isScanned === null;
   const filters = {
     category, subcategory, q, year, status: paperStatus,
     hasTranslation, isScanned,
@@ -822,8 +824,9 @@ export default function LibraryPage() {
               setSubcategory(nextSub);
             }} />
 
-          {/* 库内筛选条：默认每类最多 5 篇概览，加任一条件即看该条件下全部。
-              所有条件都下推到数据库层（API 参数），不在前端已加载数据里筛。 */}
+          {/* 库内筛选条：默认每类最多 5 篇概览，加任一下钻条件即看该条件下全部。
+              切换一级学科仍是概览。所有条件都下推到数据库层（API 参数），
+              不在前端已加载数据里筛。 */}
           <div className="lib-filter" style={{ marginTop: 10 }}>
             <form className="lib-search" onSubmit={(e) => { e.preventDefault(); setQ(qInput); }}>
               <input type="search" value={qInput}

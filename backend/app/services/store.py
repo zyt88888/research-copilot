@@ -459,9 +459,12 @@ def list_papers_page(user_id: str, q: str | None = None, category: str | None = 
       `ROW_NUMBER() OVER (PARTITION BY category ORDER BY created_at DESC, id DESC)`
       给每个一级学科内部编号，子查询外 `WHERE rn <= per_category` 只留前 N 篇；
       截断发生在 SQL，不在 Python 内存里切片，分页/分类/限量三者都在 DB 层。
-    - 一旦施加任一筛选条件（关键词/一级/二级/年份/状态/译文/扫描件），
+    - 一旦施加任一「下钻条件」（关键词/二级方向/年份/状态/译文/扫描件），
       立即解除 N 篇上限，返回该条件下全部命中（仍走数据库分页）——
       对应「想看哪篇要再加限制条件筛选」的交互。
+    - 切换一级学科（category）只是「看哪一类」的浏览维度，不算下钻：
+      它仍进 WHERE 限定范围，但该类内继续保持每类最多 N 篇，
+      不会把整类一次铺开（演示库全是计算机，选中它也只显示 5 篇）。
     - `total` 是当前可见条数（受限后），`total_all` 是不受限的命中总数，
       前端据此提示「每类最多 5 篇，筛选后可查看全部 N 篇」。
 
@@ -516,9 +519,12 @@ def list_papers_page(user_id: str, q: str | None = None, category: str | None = 
         where.append(trans_exists if has_translation else f"NOT {trans_exists}")
     clause = "WHERE " + " AND ".join(where)
 
-    filtered = any((bool(q and q.strip()), cat_ok, sub_ok, year_ok, status_ok,
-                    scanned_ok, trans_ok))
-    capped = bool(per_n and not filtered)
+    # 一级学科（cat_ok）只是「看哪一类」的切换，不算下钻条件：选中
+    # 「计算机科学」仍应是该类概览（每类最多 N 篇），而不是把整类一次铺开。
+    # 只有施加了额外限制条件（关键词/二级方向/年份/状态/译文/扫描件）才解除上限。
+    drilldown = any((bool(q and q.strip()), sub_ok, year_ok, status_ok,
+                     scanned_ok, trans_ok))
+    capped = bool(per_n and not drilldown)
 
     with get_conn() as conn:
         if capped:

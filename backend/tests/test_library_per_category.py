@@ -1,8 +1,9 @@
 """文库「每类最多 N 篇」与多维筛选的数据库层验收。
 
-规则（v1.6）：
-- 裸列表（无任何筛选）时按一级学科分组，每类最多 per_category 篇；
-- 一旦施加任一筛选（q/category/subcategory/year/status/译文/扫描件），
+规则（v1.7）：
+- 概览模式（无任何下钻条件）按一级学科分组，每类最多 per_category 篇；
+- 切换一级学科（category）只是「看哪一类」，不算下钻，类内仍每类最多 N 篇；
+- 一旦施加任一下钻条件（q/subcategory/year/status/译文/扫描件），
   限量自动失效，返回该条件下全部命中；
 - total 是可见条数，total_all 是不受限命中总数，供前端提示。
 """
@@ -77,9 +78,10 @@ def test_any_filter_lifts_the_cap(libdb):
 
     # 裸列表限量 2
     assert store.list_papers_page(UID, per_category=2)["total"] == 2
-    # 加一级学科：解除上限，返回该学科全部 4 篇
+    # 切换一级学科只是「看哪一类」，不算下钻：cs 类仍最多 2 篇
     by_cat = store.list_papers_page(UID, per_category=2, category="cs")
-    assert by_cat["total"] == 4 and by_cat["per_category"] is None
+    assert by_cat["total"] == 2 and by_cat["per_category"] == 2
+    assert all(p["category"] == "cs" for p in by_cat["papers"])
     # 加年份：只返回 2022 的 3 篇
     by_year = store.list_papers_page(UID, per_category=2, year=2022)
     assert by_year["total"] == 3 and by_year["per_category"] is None
