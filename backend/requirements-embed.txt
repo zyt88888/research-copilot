@@ -1,0 +1,3 @@
+# 本地语义向量。EMBEDDING_PROVIDER=hash 时不需要（默认走 hash，零依赖）；
+# 要用真实语义检索再装这个（首次运行会下载模型，约 400MB）。
+sentence-transformers>=2.2

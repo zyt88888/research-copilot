@@ -1,0 +1,63 @@
+# 持续集成：三道门，任何一道红都不算可交付。
+#
+# 改造前仓库里没有任何 CI——所有「测试全绿」都是本机手工跑的，
+# 而本机恰好装过 argon2 / matplotlib，于是 requirements 漏依赖这种问题
+# 一路带到镜像里才炸。CI 的价值就是「在一台干净的机器上重跑一遍」。
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  backend:
+    name: 后端测试（SQLite，无外部服务）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: 安装依赖（只用 requirements.txt，验证它真的够用）
+        run: pip install -r backend/requirements.txt
+      - name: pytest
+        working-directory: backend
+        env:
+          # 测试库走 SQLite；不设 DATABASE_URL 即自动回退
+          EMBEDDING_PROVIDER: hash
+          LLM_API_KEY: ""
+        run: python -m pytest -q
+
+  frontend:
+    name: 前端类型检查与构建
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - name: tsc --noEmit
+        working-directory: web
+        run: npm run typecheck
+      - name: next build
+        working-directory: web
+        run: npm run build
+
+  consistency:
+    name: 分类常量前后端同步
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: web/lib/taxonomy.ts 必须与 taxonomy.py 一致
+        working-directory: backend
+        run: python scripts/gen_taxonomy_ts.py --check

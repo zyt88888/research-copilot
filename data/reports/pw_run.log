@@ -1,0 +1,39 @@
+[WebServer] C:\Users\21772\.workbuddy\binaries\python\versions\3.13.12\Lib\site-packages\fitz\__init__.py:17: FutureWarning: The `fitz` API is deprecated and will be removed in future. Use `import pymupdf` instead.
+[WebServer]   warnings.warn(
+
+[WebServer] INFO:     Started server process [46884]
+
+[WebServer] INFO:     Waiting for application startup.
+
+[WebServer] INFO:     Application startup complete.
+
+[WebServer] INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+
+
+Running 24 tests using 1 worker
+
+[1/24] [chromium] › tests\compat.spec.ts:20:1 › 首页可渲染：顶栏与上传入口都在
+[2/24] [chromium] › tests\compat.spec.ts:29:1 › 论文列表非空（后端可达、列表接口可用）
+[3/24] [chromium] › tests\compat.spec.ts:36:1 › 上传入口可点击、可聚焦（键盘与触摸都能触发）
+[4/24] [chromium] › tests\compat.spec.ts:49:1 › 窄屏无横向溢出（375px 硬约束）
+[5/24] [chromium] › tests\compat.spec.ts:69:1 › 危险操作弹窗在窄屏可用（vh → dvh 兜底）
+[6/24] [chromium] › tests\compat.spec.ts:86:1 › 流式订阅的前置能力齐全，且视口单位有非零高度
+[7/24] [firefox] › tests\compat.spec.ts:20:1 › 首页可渲染：顶栏与上传入口都在
+[8/24] [firefox] › tests\compat.spec.ts:29:1 › 论文列表非空（后端可达、列表接口可用）
+[9/24] [firefox] › tests\compat.spec.ts:36:1 › 上传入口可点击、可聚焦（键盘与触摸都能触发）
+[10/24] [firefox] › tests\compat.spec.ts:49:1 › 窄屏无横向溢出（375px 硬约束）
+[11/24] [firefox] › tests\compat.spec.ts:69:1 › 危险操作弹窗在窄屏可用（vh → dvh 兜底）
+[12/24] [firefox] › tests\compat.spec.ts:86:1 › 流式订阅的前置能力齐全，且视口单位有非零高度
+[13/24] [webkit] › tests\compat.spec.ts:20:1 › 首页可渲染：顶栏与上传入口都在
+[14/24] [webkit] › tests\compat.spec.ts:29:1 › 论文列表非空（后端可达、列表接口可用）
+[15/24] [webkit] › tests\compat.spec.ts:36:1 › 上传入口可点击、可聚焦（键盘与触摸都能触发）
+[16/24] [webkit] › tests\compat.spec.ts:49:1 › 窄屏无横向溢出（375px 硬约束）
+[17/24] [webkit] › tests\compat.spec.ts:69:1 › 危险操作弹窗在窄屏可用（vh → dvh 兜底）
+[18/24] [webkit] › tests\compat.spec.ts:86:1 › 流式订阅的前置能力齐全，且视口单位有非零高度
+[19/24] [mobile-375] › tests\compat.spec.ts:20:1 › 首页可渲染：顶栏与上传入口都在
+[20/24] [mobile-375] › tests\compat.spec.ts:29:1 › 论文列表非空（后端可达、列表接口可用）
+[21/24] [mobile-375] › tests\compat.spec.ts:36:1 › 上传入口可点击、可聚焦（键盘与触摸都能触发）
+[22/24] [mobile-375] › tests\compat.spec.ts:49:1 › 窄屏无横向溢出（375px 硬约束）
+[23/24] [mobile-375] › tests\compat.spec.ts:69:1 › 危险操作弹窗在窄屏可用（vh → dvh 兜底）
+[24/24] [mobile-375] › tests\compat.spec.ts:86:1 › 流式订阅的前置能力齐全，且视口单位有非零高度
+  24 passed (15.6m)

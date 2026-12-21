@@ -1,0 +1,16 @@
+# 短信通道的可选依赖（未开通短信时**不要**装，镜像能小 30MB+）。
+#
+# 用法：拿到企业资质、完成模板报备后
+#   pip install -r backend/requirements-sms.txt
+# 再把 SMS_PROVIDER 及配套变量写进 backend/.env（见 .env.example）。
+#
+# app/services/sms.py 是延迟导入的：SMS_PROVIDER 为空时根本不会 import 这两个包，
+# 所以缺依赖不会影响启动；一旦填了 SMS_PROVIDER 却没装，发送时会在日志里报
+# ImportError，前端只显示「验证码发送失败，请稍后重试」。
+
+# 阿里云：SendSms(SignName, TemplateCode, PhoneNumbers, TemplateParam={"code": ...})
+alibabacloud_dysmsapi20170525>=2.0
+alibabacloud_tea_openapi>=0.3
+
+# 腾讯云：sms.v20210111 SendSms(SmsSdkAppId, SignName, TemplateId, TemplateParamSet=[code], ...)
+tencentcloud-sdk-python>=3.0

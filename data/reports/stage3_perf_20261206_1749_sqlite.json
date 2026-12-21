@@ -1,0 +1,107 @@
+{
+  "backend": "sqlite",
+  "rows": [
+    {
+      "name": "GET /api/papers",
+      "n": 50,
+      "errors": 0,
+      "p50": 47.13,
+      "p95": 96.46,
+      "p99": 121.88,
+      "avg": 54.64,
+      "max": 121.88,
+      "budget_ms": 800,
+      "pass": true
+    },
+    {
+      "name": "GET /api/papers/stats",
+      "n": 50,
+      "errors": 0,
+      "p50": 111.72,
+      "p95": 194.58,
+      "p99": 205.41,
+      "avg": 124.95,
+      "max": 205.41,
+      "budget_ms": 300,
+      "pass": true
+    },
+    {
+      "name": "GET /api/papers/{id}",
+      "n": 50,
+      "errors": 0,
+      "p50": 44.15,
+      "p95": 86.78,
+      "p99": 92.51,
+      "avg": 49.78,
+      "max": 92.51,
+      "budget_ms": 500,
+      "pass": true
+    },
+    {
+      "name": "GET /api/health/deep",
+      "n": 30,
+      "errors": 0,
+      "p50": 45.07,
+      "p95": 51.17,
+      "p99": 52.98,
+      "avg": 45.16,
+      "max": 52.98,
+      "budget_ms": null,
+      "pass": true
+    },
+    {
+      "name": "检索 /api/chat",
+      "n": 15,
+      "errors": 0,
+      "p50": 256.61,
+      "p95": 333.33,
+      "p99": 359.72,
+      "avg": 238.86,
+      "max": 359.72,
+      "budget_ms": 2000,
+      "pass": true
+    },
+    {
+      "name": "POST /api/agent/run",
+      "n": 8,
+      "errors": 0,
+      "p50": 88.63,
+      "p95": 115.01,
+      "p99": 115.01,
+      "avg": 83.83,
+      "max": 115.01,
+      "budget_ms": 1000,
+      "pass": true
+    },
+    {
+      "name": "POST /api/papers/upload",
+      "n": 20,
+      "errors": 0,
+      "p50": 55.0,
+      "p95": 86.95,
+      "p99": 108.28,
+      "avg": 59.47,
+      "max": 108.28,
+      "budget_ms": 3000,
+      "pass": true
+    }
+  ],
+  "old_stats": {
+    "name": "改造前 stats（逐篇 chunks_of + index_stats）",
+    "n": 20,
+    "errors": 0,
+    "p50": 754.1,
+    "p95": 949.93,
+    "p99": 994.44,
+    "avg": 746.99,
+    "max": 994.44
+  },
+  "budgets": {
+    "GET /api/papers": 800,
+    "GET /api/papers/stats": 300,
+    "GET /api/papers/{id}": 500,
+    "检索 /api/chat": 2000,
+    "POST /api/agent/run": 1000,
+    "POST /api/papers/upload": 3000
+  }
+}
