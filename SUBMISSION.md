@@ -12,20 +12,19 @@
 | 环境配置 | 环境变量模板 + 依赖清单 | `backend/.env.example`、`backend/requirements.txt`、`web/package.json` + 锁文件 | ✅ |
 | 技术文档 | PDF，≤30 页，含 AI 选型与创新点 | `docs/tech-doc.pdf`（25 页，v1.1） | ✅ |
 | 演示视频 | 5–8 分钟，MP4，≥1080p，普通话 | `docs/demo-video-1080p.mp4`（6 分 14 秒 / 1920×1080 / MP4 + SRT 字幕）；脚本见 `docs/demo-video-script.md` | ✅ |
-| 在线演示 | 公网可访问，评审期可用 | 地址见 README 头部 | ⚠️ 地址待填 |
-| 体验账号 | 需登录时提供评审专用账号 | 见 README 头部 | ⚠️ 账号待填 |
+| 在线演示 | 公网可访问，评审期可用 | https://research-copilot-demo-35667.app.workbuddy.host/?sharecode=KDLPLBD2OB （浏览器实测登录页正常、`/api/health` 返回 ok:true） | ✅ |
+| 体验账号 | 需登录时提供评审专用账号 | `demo@local` / `Demo1234!`（23 篇论文 + 8,527 切片；登录实测 200） | ✅ |
 | 敏感信息 | 不得出现密钥，须用环境变量 | 已扫描：源码无硬编码 Key，模板全为空 | ✅ |
 
-## 二、需要你补充的项
+## 二、需你确认/补充的项
 
-1. **仓库内容同步**：仓库 `https://github.com/zyt88888/research-copilot` 已存在且为 Public，但远端仍是 11 月旧版（README 团队信息为占位符）。本地最新版（48 次提交、完整测试、演示视频、个人赛实名）需要通过你本人的 GitHub 登录态推送，见本文件末尾「仓库推送」说明。
-   - 仓库地址：✅ 已确认 https://github.com/zyt88888/research-copilot
-   - 演示地址：你给的 `https://research-copilot-demo.app.workbuddy.host/login?next=%2F` 从我这边返回 403，请确认是否需要在浏览器登录态下访问，或提供可直接打开的链接。
-   - 体验账号：手机号 + 密码（或本地演示账号）。
+1. **仓库内容同步**：✅ 已推送完成 —— 远端 `https://github.com/zyt88888/research-copilot` 已是最新版（49 次提交、完整测试、演示视频、个人赛实名），远端 HEAD 与本地一致。
 
-2. **演示视频成片**：✅ 已在仓库中 —— `docs/demo-video-1080p.mp4`（6 分 14 秒 / 1920×1080 / MP4，含 SRT 中文字幕），符合 2.2 要求。`docs/demo-video-script.md` 为配套分镜脚本（如需重录可参考）。
+2. **在线演示**：✅ 已重新发布 —— https://research-copilot-demo-35667.app.workbuddy.host/?sharecode=KDLPLBD2OB （公网访问；浏览器实测登录页正常渲染、`/api/health` 返回 `ok:true`）。体验账号 `demo@local` / `Demo1234!`（登录实测 200，23 篇论文演示库已铺入）。旧链接 `research-copilot-demo.app.workbuddy.host` 已失效，请改用新链接。
 
-3. **团队信息**：✅ 已按个人赛实名填写（见 README §12）：参赛者 张郁婷，指导教师 刘天强。
+3. **演示视频成片**：✅ 已在仓库中 —— `docs/demo-video-1080p.mp4`（6 分 14 秒 / 1920×1080 / MP4，含 SRT 中文字幕），符合 2.2 要求。`docs/demo-video-script.md` 为配套分镜脚本（如需重录可参考）。
+
+4. **团队信息**：✅ 已按个人赛实名填写（见 README §12）：参赛者 张郁婷，指导教师 刘天强。
 
 ## 三、本地复现演示数据（已随包提供）
 

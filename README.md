@@ -5,6 +5,8 @@
 Lite 版零外部依赖即可启动（无 API Key 自动降级离线模式），配置 DeepSeek 后全部模块切换为 LLM 模式。
 
 > **提交信息**：源代码仓库 <https://github.com/zyt88888/research-copilot>（Public，含完整提交历史）　·　技术文档 `docs/tech-doc.pdf`（25 页）　·　演示视频 `docs/demo-video-1080p.mp4`（6 分 14 秒 / 1080p）　·　个人赛：张郁婷（指导教师 刘天强）
+>
+> **在线演示**：<https://research-copilot-demo-35667.app.workbuddy.host/?sharecode=KDLPLBD2OB>（公网可访问，Lite 离线模式）。评审体验账号：`demo@local` / 密码 `Demo1234!`（23 篇论文、8,527 切片演示库）。
 
 ---
 
@@ -1545,7 +1547,7 @@ pathname.startsWith(p + "/")`——直接 `startsWith("/o")` 会把 `/onboard` �
 
 ## 7. 演示
 
-**演示视频**：录制脚本与逐段讲解词见 [`docs/demo-video-script.md`](docs/demo-video-script.md)（5–8 分钟，1920×1080、MP4，普通话讲解）；旧版字幕草稿见 [`docs/demo-video-1080p.srt`](docs/demo-video-1080p.srt)，成片 MP4 需按脚本重新录制后放入 `docs/demo-video-1080p.mp4`。
+**演示视频**：成片 [`docs/demo-video-1080p.mp4`](docs/demo-video-1080p.mp4)（6 分 14 秒、1920×1080、MP4，普通话讲解配中文字幕），配套字幕 [`docs/demo-video-1080p.srt`](docs/demo-video-1080p.srt)；分镜脚本与逐段讲解词见 [`docs/demo-video-script.md`](docs/demo-video-script.md)。
 
 评分点与代码的对应关系（能力 → 页面 → 接口 → 代码 → 截图）见各章说明；技术文档见 [`docs/tech-doc.pdf`](docs/tech-doc.pdf)（见文档头部标注页数，含架构图、AI 选型理由、集成方式、优化策略与创新点）。
 
@@ -1647,7 +1649,7 @@ flowchart TD
 | 自动化测试 | `backend/tests/`：117 条测试全部通过，0 跳过（2026-11-18 实测） |
 | 评测报告 | `AGENT_BENCHMARK.md`（10 任务成功率 10/10） |
 | 评分映射 | 见 `README.md` §14 提交材料自查清单与 `SUBMISSION.md`（评分点与文件落点对应） |
-| 演示视频 | 分镜脚本与逐段讲解词见 `docs/demo-video-script.md`（约 6 分 40 秒）；成片 `docs/demo-video-1080p.mp4` 待按脚本录制 |
+| 演示视频 | 成片 `docs/demo-video-1080p.mp4`（6 分 14 秒、1920×1080、MP4）已完成；分镜脚本与讲解词见 `docs/demo-video-script.md` |
 
 冷启动：
 
@@ -1684,8 +1686,8 @@ docker compose up -d --build     # 首次构建较慢，之后秒级
 | README | 项目介绍、技术架构、安装运行、团队信息 | 本文件 §1/§3/§12 及全文 | ✅ |
 | Git 记录 | 完整提交历史 | `git log`（40+ 次提交，含分阶段开发记录） | ✅ |
 | 环境配置 | 环境变量模板 + 依赖清单 | `backend/.env.example`、`backend/requirements.txt`、`web/package.json` + 锁文件 | ✅ |
-| 在线演示 | 公网可访问地址 | 演示地址见文档头部；如需登录，见下「体验账号」 | ⚠️ 地址待填 |
-| 体验账号 | 需登录时提供评审专用账号 | 演示站支持手机号注册/本地演示账号；评审专用账号见文档头部 | ⚠️ 账号待填 |
+| 在线演示 | 公网可访问地址 | <https://research-copilot-demo-35667.app.workbuddy.host/?sharecode=KDLPLBD2OB>（公网可访问，浏览器实测登录页正常渲染、`/api/health` 返回 `ok:true`） | ✅ |
+| 体验账号 | 需登录时提供评审专用账号 | `demo@local` / `Demo1234!`（23 篇论文、8,527 切片演示库；登录实测返回 200）；演示站另支持手机号注册 | ✅ |
 | 演示视频 | 5–8 分钟、MP4、≥1080p、普通话 | `docs/demo-video-1080p.mp4`（6 分 14 秒 / 1920×1080 / MP4，普通话讲解 + 中文字幕 SRT）；分镜脚本见 `docs/demo-video-script.md` | ✅ |
 | 技术文档 | PDF、≤30 页、含 AI 选型与创新点 | `docs/tech-doc.pdf`（见文档头部标注页数，≤30 页） | ✅ |
 
