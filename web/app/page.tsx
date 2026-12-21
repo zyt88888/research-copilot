@@ -28,7 +28,8 @@ export default function LibraryPage() {
   const [category, setCategory] = useState<string>("all");
   // 二级方向：只在一级学科选中且该学科有方向时才有意义
   const [subcategory, setSubcategory] = useState<string>("");
-  // 库内筛选（默认每类最多 5 篇做概览；任一筛选生效即解除上限）
+  // 库内筛选（默认每类最多 5 篇做概览；分类切换不解除上限，
+  // 关键词/年份/状态/译文/扫描件才解除）
   const [q, setQ] = useState<string>("");          // 标题/作者关键词
   const [qInput, setQInput] = useState<string>(""); // 输入框即时值，回车/点搜索才提交
   const [year, setYear] = useState<number | null>(null);
@@ -145,10 +146,11 @@ export default function LibraryPage() {
     } finally { setArxivBusy(false); }
   }
 
-  // 是否处于「概览模式」：没有任何下钻条件时，按一级学科每类最多 5 篇。
-  // 一级学科本身只是「看哪一类」的切换，不算筛选——选中「计算机科学」
-  // 依然是概览（该类最多 5 篇），不会把整类一次铺开。
-  const isBare = !q.trim() && !subcategory && !year && !paperStatus
+  // 是否处于「概览模式」：没有额外限制条件时，按一级学科每类最多 5 篇。
+  // 分类（一级学科、二级方向）只是「在哪一类里看」的浏览维度，不解除上限：
+  // 选中「自然语言处理」也仍是概览（该类最多 5 篇），不会把整类铺开。
+  // 只有关键词/年份/状态/译文/扫描件这类限制条件才展开全部。
+  const isBare = !q.trim() && !year && !paperStatus
     && hasTranslation === null && isScanned === null;
   const filters = {
     category, subcategory, q, year, status: paperStatus,
@@ -208,7 +210,10 @@ export default function LibraryPage() {
     setQInput(""); setQ(""); setCategory("all"); setSubcategory("");
     setYear(null); setPaperStatus(""); setHasTranslation(null); setIsScanned(null);
   }
-  const hasFilter = !isBare;
+  // 「清除筛选」按钮的可见性：任何条件（分类/关键词/年份…）都算已筛选，
+  // 与「是否解除每类 5 篇上限」无关——分类切换不解除上限，但仍可一键清空。
+  const hasFilter = !!(q.trim() || category !== "all" || subcategory || year
+    || paperStatus || hasTranslation !== null || isScanned !== null);
 
   // 滚动到底部前 300px 自动续页（IntersectionObserver，不引入虚拟列表库）
   useEffect(() => {
@@ -824,9 +829,9 @@ export default function LibraryPage() {
               setSubcategory(nextSub);
             }} />
 
-          {/* 库内筛选条：默认每类最多 5 篇概览，加任一下钻条件即看该条件下全部。
-              切换一级学科仍是概览。所有条件都下推到数据库层（API 参数），
-              不在前端已加载数据里筛。 */}
+          {/* 库内筛选条：默认每类最多 5 篇概览；切换一级/二级分类仍是概览，
+              加关键词/年份/状态/译文/扫描件才看该条件下的全部。
+              所有条件都下推到数据库层（API 参数），不在前端已加载数据里筛。 */}
           <div className="lib-filter" style={{ marginTop: 10 }}>
             <form className="lib-search" onSubmit={(e) => { e.preventDefault(); setQ(qInput); }}>
               <input type="search" value={qInput}
@@ -869,8 +874,8 @@ export default function LibraryPage() {
           </div>
           {perCategory !== null && (
             <div className="lib-overview-hint" style={{ marginTop: 8 }}>
-              当前为概览模式：每个一级学科最多显示 {perCategory} 篇（共 {totalAll} 篇）。
-              加上面的筛选条件可查看该条件下的全部论文。
+              当前为概览模式：每个分类最多显示 {perCategory} 篇（当前范围内共 {totalAll} 篇）。
+              在搜索框输入关键词，或选择年份/状态/译文/扫描件，可查看符合条件的全部论文。
             </div>
           )}
 
@@ -969,7 +974,7 @@ export default function LibraryPage() {
           <div className="row-count" aria-live="polite">
             已显示 {papers.length} / 共 {total} 篇
             {perCategory !== null && totalAll > total
-              ? ` · 全库 ${totalAll} 篇，筛选后查看全部` : ""}
+              ? ` · 当前范围内共 ${totalAll} 篇，加关键词等条件可查看全部` : ""}
             {papers.length < total ? " · 继续向下滚动加载" : ""}
             {loadingMore ? " · 正在加载…" : ""}
           </div>

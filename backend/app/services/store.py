@@ -454,17 +454,17 @@ def list_papers_page(user_id: str, q: str | None = None, category: str | None = 
                      per_category: int | None = None) -> dict:
     """文库列表分页：瘦字段 + 多维过滤 + 游标 + 按一级学科限量。
 
-    竞赛增强（v1.6）——「每类最多 N 篇」完全在数据库层完成：
-    - **裸列表**（未施加任何筛选）时，用
+    竞赛增强（v1.6→v1.8）——「每类最多 N 篇」完全在数据库层完成：
+    - **概览模式**（未施加任何额外限制条件）时，用
       `ROW_NUMBER() OVER (PARTITION BY category ORDER BY created_at DESC, id DESC)`
       给每个一级学科内部编号，子查询外 `WHERE rn <= per_category` 只留前 N 篇；
       截断发生在 SQL，不在 Python 内存里切片，分页/分类/限量三者都在 DB 层。
-    - 一旦施加任一「下钻条件」（关键词/二级方向/年份/状态/译文/扫描件），
+    - 分类（一级学科 / 二级方向）只是「在哪一类里看」的浏览维度，两者都进
+      WHERE 限定范围，但**不解除**每类 N 篇上限：选中「计算机科学」或
+      「自然语言处理」都仍是概览，类内最多 N 篇，不会把整类一次铺开。
+    - 一旦施加任一「额外限制条件」（关键词/年份/状态/译文/扫描件），
       立即解除 N 篇上限，返回该条件下全部命中（仍走数据库分页）——
       对应「想看哪篇要再加限制条件筛选」的交互。
-    - 切换一级学科（category）只是「看哪一类」的浏览维度，不算下钻：
-      它仍进 WHERE 限定范围，但该类内继续保持每类最多 N 篇，
-      不会把整类一次铺开（演示库全是计算机，选中它也只显示 5 篇）。
     - `total` 是当前可见条数（受限后），`total_all` 是不受限的命中总数，
       前端据此提示「每类最多 5 篇，筛选后可查看全部 N 篇」。
 
@@ -522,7 +522,11 @@ def list_papers_page(user_id: str, q: str | None = None, category: str | None = 
     # 一级学科（cat_ok）只是「看哪一类」的切换，不算下钻条件：选中
     # 「计算机科学」仍应是该类概览（每类最多 N 篇），而不是把整类一次铺开。
     # 只有施加了额外限制条件（关键词/二级方向/年份/状态/译文/扫描件）才解除上限。
-    drilldown = any((bool(q and q.strip()), sub_ok, year_ok, status_ok,
+    # 只有「额外限制条件」（关键词/年份/状态/译文/扫描件）才解除每类 N 篇上限。
+    # 分类本身——一级学科、二级方向——只是「在哪一类里看」的浏览维度：
+    # 选「计算机科学」或「自然语言处理」都仍是概览（类内最多 N 篇），
+    # 不会把整类一次铺开。
+    drilldown = any((bool(q and q.strip()), year_ok, status_ok,
                      scanned_ok, trans_ok))
     capped = bool(per_n and not drilldown)
 

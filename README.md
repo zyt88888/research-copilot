@@ -254,7 +254,7 @@ Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/
 | GET | `/api/auth/identities` | 已绑定的第三方身份（provider / label / nickname / 绑定与最近登录时间）与 `has_password` |
 | DELETE | `/api/auth/identities/{provider}` | 解绑；没有密码且只剩这一条时返回 **409**（解绑即锁死账号），未知或未绑定 404 |
 | PATCH | `/api/auth/password` | 有密码时校验 `old_password` 后修改；无密码（扫码建号/哨兵哈希）时按「设置」处理，返回 `was_set` |
-| GET | `/api/papers?q=&category=&subcategory=&year=&status=&has_translation=&is_scanned=&per_category=&cursor=&limit=` | 文库列表：只回 10 个瘦字段（id/title/category/subcategory/year/num_pages/status/created_at/is_scanned/has_translation）。**数据库层**完成分页 / 学科方向两级过滤 / 关键词 / 年份 / 状态 / 译文 / 扫描件筛选；`per_category=5` 时概览模式用窗口函数按一级学科每类最多 5 篇（切换一级学科仍是概览、类内也只 5 篇），加任一下钻条件（方向/关键词/年份/状态/译文/扫描件）即自动解除上限看全部；返回 `total/total_all/per_category/next_cursor`，limit 默认 30、上限 100 |
+| GET | `/api/papers?q=&category=&subcategory=&year=&status=&has_translation=&is_scanned=&per_category=&cursor=&limit=` | 文库列表：只回 10 个瘦字段（id/title/category/subcategory/year/num_pages/status/created_at/is_scanned/has_translation）。**数据库层**完成分页 / 学科方向两级过滤 / 关键词 / 年份 / 状态 / 译文 / 扫描件筛选；`per_category=5` 时概览模式用窗口函数按一级学科每类最多 5 篇（切换一级学科或二级方向仍是概览、类内也只 5 篇），加任一额外限制条件（关键词/年份/状态/译文/扫描件）即自动解除上限看全部；返回 `total/total_all/per_category/next_cursor`，limit 默认 30、上限 100 |
 | GET | `/api/papers/categories` | 分类字典树（12 个一级学科，每个带 0–8 个二级方向），前端筛选条按它渲染 |
 | GET | `/api/papers/stats` | 单条聚合 SQL 统计 papers / chunks / refs / translations / vectors / ready_papers / ocr_chunks |
 | GET | `/api/papers/{id}` | 论文详情；主键索引命中，只取必要列 |

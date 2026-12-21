@@ -1,9 +1,10 @@
 """文库「每类最多 N 篇」与多维筛选的数据库层验收。
 
-规则（v1.7）：
-- 概览模式（无任何下钻条件）按一级学科分组，每类最多 per_category 篇；
-- 切换一级学科（category）只是「看哪一类」，不算下钻，类内仍每类最多 N 篇；
-- 一旦施加任一下钻条件（q/subcategory/year/status/译文/扫描件），
+规则（v1.8）：
+- 概览模式（无任何额外限制条件）按一级学科分组，每类最多 per_category 篇；
+- 分类（一级学科 / 二级方向）只是「在哪一类里看」的浏览维度，
+  两者都不解除 per_category 上限，类内仍最多 N 篇；
+- 一旦施加任一额外限制条件（q/year/status/译文/扫描件），
   限量自动失效，返回该条件下全部命中；
 - total 是可见条数，total_all 是不受限命中总数，供前端提示。
 """
@@ -42,13 +43,13 @@ _seq = [0]
 
 
 def _add(pid: str, category: str, *, year: int = 2022, status: str = "ready",
-         scanned: int = 0, title: str | None = None) -> None:
+         scanned: int = 0, title: str | None = None, sub: str = "") -> None:
     _seq[0] += 1
     with db.get_conn() as conn:
         conn.execute(
             "INSERT INTO papers (id,title,authors,year,status,category,subcategory,"
             "is_scanned,user_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (pid, title or f"Paper {pid}", "[]", year, status, category, "",
+            (pid, title or f"Paper {pid}", "[]", year, status, category, sub,
              scanned, UID, f"2026-01-01T00:00:{_seq[0]:02d}"))
 
 
@@ -88,6 +89,19 @@ def test_any_filter_lifts_the_cap(libdb):
     # 加关键词：按标题命中
     by_q = store.list_papers_page(UID, per_category=2, q="cs03")
     assert by_q["total"] == 1 and by_q["per_category"] is None
+
+
+def test_subcategory_keeps_the_cap(libdb):
+    """二级方向也只是浏览维度：不解除每类限量。"""
+    for i in range(4):
+        _add(f"n{i:02d}", "cs", sub="nlp")
+    _add("m00", "cs", sub="ai_ml")
+
+    by_sub = store.list_papers_page(UID, per_category=2, subcategory="nlp")
+    # nlp 下共 4 篇，但概览只取前 2 篇
+    assert by_sub["total"] == 2 and by_sub["per_category"] == 2
+    assert by_sub["total_all"] == 4
+    assert all(p["subcategory"] == "nlp" for p in by_sub["papers"])
 
 
 def test_status_and_scanned_filters(libdb):
