@@ -12,6 +12,7 @@ dist/
 # Node
 node_modules/
 .next/
+web/.next-v*/
 out/
 .turbo/
 *.tsbuildinfo

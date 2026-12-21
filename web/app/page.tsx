@@ -22,10 +22,19 @@ export default function LibraryPage() {
   const [papers, setPapers] = useState<Paper[]>([]);
   // 折叠列表（阶段 A）：一次只拉 30 条，滚到底再续；total 用来显示「已显示 X / 共 Y」
   const [total, setTotal] = useState(0);
+  const [totalAll, setTotalAll] = useState(0);
+  const [perCategory, setPerCategory] = useState<number | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [category, setCategory] = useState<string>("all");
   // 二级方向：只在一级学科选中且该学科有方向时才有意义
   const [subcategory, setSubcategory] = useState<string>("");
+  // 库内筛选（默认每类最多 5 篇做概览；任一筛选生效即解除上限）
+  const [q, setQ] = useState<string>("");          // 标题/作者关键词
+  const [qInput, setQInput] = useState<string>(""); // 输入框即时值，回车/点搜索才提交
+  const [year, setYear] = useState<number | null>(null);
+  const [paperStatus, setPaperStatus] = useState<string>("");
+  const [hasTranslation, setHasTranslation] = useState<boolean | null>(null);
+  const [isScanned, setIsScanned] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);   // accordion：同时只开一行
   const [editCat, setEditCat] = useState<string | null>(null);     // 正在编辑分类的论文 id
   const [summaries, setSummaries] = useState<Record<string, Paper>>({});
@@ -136,13 +145,24 @@ export default function LibraryPage() {
     } finally { setArxivBusy(false); }
   }
 
+  // 是否处于「裸列表」：没有任何筛选条件时才按一级学科每类最多 5 篇概览。
+  const isBare = !q.trim() && category === "all" && !subcategory && !year
+    && !paperStatus && hasTranslation === null && isScanned === null;
+  const filters = {
+    category, subcategory, q, year, status: paperStatus,
+    hasTranslation, isScanned,
+    perCategory: (isBare ? 5 : null) as number | null,
+  };
+
   async function refresh(silent = false) {
     if (!silent) setLoading(true);
     setLoadErr(null);
     try {
-      const page = await listPapers({ category, subcategory, limit: 30 });
+      const page = await listPapers({ ...filters, limit: 30 });
       setPapers(page.papers);
       setTotal(page.total);
+      setTotalAll(page.total_all);
+      setPerCategory(page.per_category);
       setCursor(page.next_cursor);
     } catch (e) {
       setLoadErr(e instanceof Error ? e.message : String(e));
@@ -151,9 +171,10 @@ export default function LibraryPage() {
     }
   }
 
-  // 换分类就重新取第一页。分类过滤放在服务端而不是前端：
-  // 文库一页只加载 30 条，纯前端筛选只能在「已加载」里筛，200 篇时会漏。
-  useEffect(() => {    refresh();    setExpanded(null);  }, [category, subcategory]);
+  // 换分类或任一筛选条件就重新取第一页。过滤全在服务端（数据库层）做：
+  // 前端只加载第一页，纯前端筛选会在 200 篇时漏掉未加载的论文。
+  useEffect(() => {    refresh();    setExpanded(null);  },
+    [category, subcategory, q, year, paperStatus, hasTranslation, isScanned]);
 
   // 缓存清理完成后的连带效应：封面 URL 变了要丢缓存，译文没了「双语」徽标要消失。
   async function onCacheCleared(kind: CacheKind) {
@@ -165,12 +186,13 @@ export default function LibraryPage() {
     if (!cursor || loadingMore || loading) return;
     setLoadingMore(true);
     try {
-      const page = await listPapers({ category, subcategory, cursor, limit: 30 });
+      const page = await listPapers({ ...filters, cursor, limit: 30 });
       setPapers(prev => {
         const seen = new Set(prev.map(p => p.id));
         return [...prev, ...page.papers.filter(p => !seen.has(p.id))];
       });
       setTotal(page.total);
+      setTotalAll(page.total_all);
       setCursor(page.next_cursor);
     } catch {
       /* 续页失败不覆盖已展示内容，滚动可以重试 */
@@ -178,6 +200,13 @@ export default function LibraryPage() {
       setLoadingMore(false);
     }
   }
+
+  // 一键清空所有筛选，回到「每类最多 5 篇」的概览
+  function clearFilters() {
+    setQInput(""); setQ(""); setCategory("all"); setSubcategory("");
+    setYear(null); setPaperStatus(""); setHasTranslation(null); setIsScanned(null);
+  }
+  const hasFilter = !isBare;
 
   // 滚动到底部前 300px 自动续页（IntersectionObserver，不引入虚拟列表库）
   useEffect(() => {
@@ -793,6 +822,55 @@ export default function LibraryPage() {
               setSubcategory(nextSub);
             }} />
 
+          {/* 库内筛选条：默认每类最多 5 篇概览，加任一条件即看该条件下全部。
+              所有条件都下推到数据库层（API 参数），不在前端已加载数据里筛。 */}
+          <div className="lib-filter" style={{ marginTop: 10 }}>
+            <form className="lib-search" onSubmit={(e) => { e.preventDefault(); setQ(qInput); }}>
+              <input type="search" value={qInput}
+                onChange={(e) => setQInput(e.target.value)}
+                placeholder="搜标题 / 作者，回车筛选" aria-label="库内搜索标题或作者" />
+              <button className="btn ghost" type="submit">搜索</button>
+            </form>
+            <select value={year ?? ""} aria-label="按年份筛选"
+              onChange={(e) => setYear(e.target.value ? Number(e.target.value) : null)}>
+              <option value="">全部年份</option>
+              {Array.from(new Set(papers.map(p => p.year).filter(Boolean) as number[]))
+                .sort((a, b) => b - a)
+                .map(y => <option key={y} value={y}>{y}</option>)}
+            </select>
+            <select value={paperStatus} aria-label="按状态筛选"
+              onChange={(e) => setPaperStatus(e.target.value)}>
+              <option value="">全部状态</option>
+              <option value="ready">可阅读</option>
+              <option value="processing">处理中</option>
+              <option value="failed">失败</option>
+              <option value="duplicate">重复</option>
+            </select>
+            <select value={hasTranslation === null ? "" : String(hasTranslation)}
+              aria-label="按译文筛选"
+              onChange={(e) => setHasTranslation(e.target.value === "" ? null : e.target.value === "true")}>
+              <option value="">译文不限</option>
+              <option value="true">有中文译文</option>
+              <option value="false">无译文</option>
+            </select>
+            <select value={isScanned === null ? "" : String(isScanned)}
+              aria-label="按扫描件筛选"
+              onChange={(e) => setIsScanned(e.target.value === "" ? null : e.target.value === "true")}>
+              <option value="">扫描件不限</option>
+              <option value="true">含扫描件</option>
+              <option value="false">纯文本</option>
+            </select>
+            {hasFilter && (
+              <button className="btn ghost" type="button" onClick={clearFilters}>清除筛选</button>
+            )}
+          </div>
+          {perCategory !== null && (
+            <div className="lib-overview-hint" style={{ marginTop: 8 }}>
+              当前为概览模式：每个一级学科最多显示 {perCategory} 篇（共 {totalAll} 篇）。
+              加上面的筛选条件可查看该条件下的全部论文。
+            </div>
+          )}
+
           <div className="paper-list" style={{ marginTop: 10 }} data-tour="library">
             {papers.map((p, idx) => {
               const open = expanded === p.id;
@@ -887,6 +965,8 @@ export default function LibraryPage() {
 
           <div className="row-count" aria-live="polite">
             已显示 {papers.length} / 共 {total} 篇
+            {perCategory !== null && totalAll > total
+              ? ` · 全库 ${totalAll} 篇，筛选后查看全部` : ""}
             {papers.length < total ? " · 继续向下滚动加载" : ""}
             {loadingMore ? " · 正在加载…" : ""}
           </div>

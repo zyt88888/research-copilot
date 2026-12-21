@@ -345,16 +345,17 @@
     <tr><td>feedback / track_runs</td><td>user_id / paper_id / vote / created_at</td><td>追踪推荐反馈与定时任务租约</td></tr>
   </table>
   <h3>3.2.1 数据库层分页与分类 <span class="tag opt">数据库层</span><span class="tag ux">工程优化</span></h3>
-  <p>文库列表的<b>分页与分类全部在 SQLite 查询层完成</b>，前端不拉取全量数据在内存里过滤。这一设计既是大赛「数据库层分页分类」的直接落地，也是长列表渲染性能与内存优化的基础。</p>
+  <p>文库列表的<b>分页、分类、每类限量与多维筛选全部在 SQLite 查询层完成</b>，前端不拉取全量数据在内存里过滤。这一设计既是大赛「数据库层分页分类」的直接落地，也是长列表渲染性能与内存优化的基础。</p>
   <table class="tbl">
     <tr><th style="width:24%">机制</th><th>实现</th></tr>
     <tr><td>两级分类字段</td><td><code>papers.category</code>（一级学科，12 个）+ <code>papers.subcategory</code>（二级方向，60+ 个），上传时自动分类，支持手动覆盖与一键重识别；<code>category_source</code> 区分 rule / llm / manual。</td></tr>
-    <tr><td>过滤条件下推</td><td><code>WHERE p.user_id = ? AND p.category = ? AND p.subcategory = ?</code> 直接下推到 SQL；非法分类 key 当「未选」处理，不会误返回空集；关键词搜索走 <code>LOWER(title/authors) LIKE</code>。</td></tr>
+    <tr><td>过滤条件下推</td><td><code>WHERE p.user_id = ? AND p.category = ? AND p.subcategory = ?</code> 直接下推到 SQL，另支持 <code>year / status / has_translation / is_scanned</code> 四个筛选维度；非法分类 key 当「未选」处理，不会误返回空集；关键词搜索走 <code>LOWER(title/authors) LIKE</code>。</td></tr>
+    <tr><td><b>每类最多 N 篇</b></td><td>裸列表（无任何筛选）时用窗口函数 <code>ROW_NUMBER() OVER (PARTITION BY COALESCE(category,'other') ORDER BY created_at DESC, id DESC)</code> 给每个一级学科内部编号，子查询外 <code>WHERE rn &lt;= 5</code> 只留前 5 篇——<b>截断在 SQL 完成而非内存切片</b>。一旦施加任一筛选条件（关键词/学科/方向/年份/状态/译文/扫描件），限量自动失效，返回该条件下全部命中，实现「默认按类概览、想看具体某篇再加条件筛选」的交互。返回 <code>total</code>（可见条数）与 <code>total_all</code>（全库命中数）供前端提示。</td></tr>
     <tr><td>游标分页</td><td><code>LIMIT ? OFFSET ?</code>，limit 上限 100；总数用 <code>COUNT(*) OVER()</code> 与数据一次往返取出，空结果集时单独补一次 COUNT；返回 <code>next_cursor</code> 供前端「加载更多」。</td></tr>
     <tr><td>复合索引</td><td><code>idx_papers_user_created(user_id, created_at)</code>、<code>idx_papers_user_category</code>、<code>idx_papers_user_cat_sub</code> 覆盖「用户 + 分类 + 排序」的常见组合，避免全表扫描。</td></tr>
-    <tr><td>瘦字段 + 缓存</td><td>列表只回 9 个字段（不含摘要/正文/目录），单篇展开才调 <code>/summary</code>；列表结果按「参数组合」分桶缓存并 gzip 压缩，重复翻页近乎零成本。</td></tr>
+    <tr><td>瘦字段 + 缓存</td><td>列表只回 9 个字段（不含摘要/正文/目录），单篇展开才调 <code>/summary</code>；列表结果按「参数组合（含全部筛选维度）」分桶缓存并 gzip 压缩，重复翻页近乎零成本。</td></tr>
   </table>
-  <p class="small">效果：即使文库增长到数千篇，首屏也只传输一页数据；分类切换、关键词搜索、翻页三者可自由组合，全部由数据库承担过滤与计数。</p>
+  <p class="small">效果：即使文库增长到数千篇，首屏也只传一页、每类最多 5 篇；分类切换、关键词搜索、年份/状态/译文/扫描件筛选与翻页可自由组合，全部由数据库承担过滤、限量与计数，前端零内存过滤。</p>
   <h3>3.3 关键链路</h3>
   <h4>① 入库链路</h4>
   <p>上传 → 计算 MinHash 指纹 → 判重（同版本 / arXiv 家族新版本）→ PyMuPDF 解析（双栏、字号、表格、公式、图注）→ 无文本层页面 OCR → 切片落库 → 异步补全 arXiv 元数据 → 建立引用与向量索引。</p>
@@ -630,7 +631,7 @@
     <div class="card"><h4><span class="tag innov">T5</span>语义去重与版本结构化</h4><p>MinHash 判定同版本，arXiv 同底号不同版本给出正文重合度、章节增删与关键词差异，而不是简单拒绝上传。</p></div>
     <div class="card"><h4><span class="tag innov">T6</span>可审计 Agent</h4><p>自研 JSON 规划 + SSE 事件流 + 工具调用语义去重 + 执行落库回放；每一步「为什么调这个工具」都可解释。</p></div>
     <div class="card"><h4><span class="tag innov">T7</span>多模态图表理解</h4><p>图注定位 → bbox 裁切 → 图内 OCR → 仅依据图注/同页正文/OCR 作答；阅读器内联图与问答图共用裁切缓存。</p></div>
-    <div class="card"><h4><span class="tag opt">T8</span>数据库层分页分类</h4><p>分页、两级分类、关键词搜索三者下推到 SQL，复合索引覆盖常见组合；瘦字段 + 游标 + 分桶缓存，数千篇文库首屏只传一页。</p></div>
+    <div class="card"><h4><span class="tag opt">T8</span>数据库层分页分类</h4><p>分页、两级分类、关键词搜索、年份/状态/译文/扫描件筛选与「每类最多 5 篇」窗口函数全部下推到 SQL，复合索引覆盖常见组合；瘦字段 + 游标 + 分桶缓存，数千篇文库首屏只传一页一瞥，加筛选条件才看全。</p></div>
   </div>
   <div class="callout innov"><span class="label">技术差异</span>大多数参赛作品停留在「调模型 + 向量库」；本项目的技术重心在<b>证据层与校验层</b>：先把 PDF 变成可定位的结构化证据，再让模型在证据内工作，最后对输出做硬校验。</div>
   <div class="foot"><span>07 创新点</span><span class="no">Research Copilot v1.1</span></div>
@@ -701,7 +702,7 @@
   <h3>A. 主要 API（节选）</h3>
   <table class="tbl" style="font-size:7.8pt">
     <tr><th style="width:36%">接口</th><th>说明</th></tr>
-    <tr><td><code>GET/POST /api/papers</code></td><td>列表 / 上传。列表支持 <code>q / category / subcategory / cursor / limit</code>，分页与分类在数据库层完成，返回 <code>total / next_cursor</code>。</td></tr>
+    <tr><td><code>GET/POST /api/papers</code></td><td>列表 / 上传。列表支持 <code>q / category / subcategory / year / status / has_translation / is_scanned / per_category / cursor / limit</code>，分页、分类、每类限量与多维筛选都在数据库层完成，返回 <code>total / total_all / per_category / next_cursor</code>。</td></tr>
     <tr><td><code>GET /api/papers/categories</code></td><td>返回两级分类目录（12 学科 + 60+ 方向），供前端筛选条渲染。</td></tr>
     <tr><td><code>PATCH /api/papers/{id}/category</code><br><code>POST /api/papers/{id}/reclassify</code></td><td>手动指定分类 / 一键重新识别（不覆盖手动结果）。</td></tr>
     <tr><td><code>GET /api/papers/{id}/chunks</code></td><td>阅读器分页切片（含 bbox）</td></tr>

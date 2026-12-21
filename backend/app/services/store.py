@@ -448,24 +448,37 @@ _LIST_FIELDS = ("p.id,p.title,p.category,p.subcategory,p.year,p.num_pages,p.stat
 
 def list_papers_page(user_id: str, q: str | None = None, category: str | None = None,
                      limit: int = 30, cursor: str | None = None,
-                     subcategory: str | None = None) -> dict:
-    """文库列表分页（阶段 A）：瘦字段 + 关键词/分类过滤 + 游标。
+                     subcategory: str | None = None, year: int | None = None,
+                     status: str | None = None, has_translation: bool | None = None,
+                     is_scanned: bool | None = None,
+                     per_category: int | None = None) -> dict:
+    """文库列表分页：瘦字段 + 多维过滤 + 游标 + 按一级学科限量。
 
-    游标用「已展示条数」的十进制串而不是 (created_at, id) 复合游标：
-    文库量级是几十到几百篇，翻页深度很浅，offset 的可读性和调试成本远低于
-    复合游标；真到几万篇再换（那时也该上搜索引擎了）。
+    竞赛增强（v1.6）——「每类最多 N 篇」完全在数据库层完成：
+    - **裸列表**（未施加任何筛选）时，用
+      `ROW_NUMBER() OVER (PARTITION BY category ORDER BY created_at DESC, id DESC)`
+      给每个一级学科内部编号，子查询外 `WHERE rn <= per_category` 只留前 N 篇；
+      截断发生在 SQL，不在 Python 内存里切片，分页/分类/限量三者都在 DB 层。
+    - 一旦施加任一筛选条件（关键词/一级/二级/年份/状态/译文/扫描件），
+      立即解除 N 篇上限，返回该条件下全部命中（仍走数据库分页）——
+      对应「想看哪篇要再加限制条件筛选」的交互。
+    - `total` 是当前可见条数（受限后），`total_all` 是不受限的命中总数，
+      前端据此提示「每类最多 5 篇，筛选后可查看全部 N 篇」。
 
-    `total` 用 `COUNT(*) OVER()` 跟数据一起取，省一次往返——但要注意：
-    过滤后为空时窗口函数没有行依附，此时单独查一次 COUNT。
-
-    阶段 B：`p.user_id = ?` 是 WHERE 的第一项，且始终存在（不是可选条件）。
-    分页/筛选都建立在「这一页只看得到自己的论文」之上。
+    游标仍是「已展示条数」的十进制串：文库量级几十到几百篇，翻页很浅，
+    offset 的可读性远高于复合游标。`p.user_id = ?` 始终是 WHERE 第一项，
+    分页/筛选都建立在「只看得到自己的论文」之上（阶段 B 隔离）。
     """
     limit = max(1, min(int(limit or 30), 100))
     try:
         offset = max(0, int(cursor or 0))
     except ValueError:
         offset = 0
+    try:
+        per_n = max(1, min(int(per_category), 100)) if per_category else None
+    except (TypeError, ValueError):
+        per_n = None
+
     where: list[str] = ["p.user_id = ?"]
     params: list = [user_id]
     if q and q.strip():
@@ -474,42 +487,80 @@ def list_papers_page(user_id: str, q: str | None = None, category: str | None = 
         params += [like, like]
     # 只有合法 key 才过滤：前端传个乱码进来不该变成「空文库」
     from .taxonomy import DISCIPLINES, SUB_LABELS
-    if category and category in DISCIPLINES and category != "all":
+    cat_ok = bool(category and category in DISCIPLINES and category != "all")
+    if cat_ok:
         where.append("p.category = ?")
         params.append(category)
-    # 二级筛选：方向 key 全局唯一，因此可以单独使用（跨学科按方向筛）。
-    # 同时传一级时两者是 AND：前端只在选中某个学科后才显示它的方向，
-    # 正常不会矛盾；真矛盾时返回空集也符合「筛选」语义。
-    if subcategory and subcategory in SUB_LABELS:
+    # 二级方向 key 全局唯一，可跨学科单独使用；与一级同时传时是 AND。
+    sub_ok = bool(subcategory and subcategory in SUB_LABELS)
+    if sub_ok:
         where.append("p.subcategory = ?")
         params.append(subcategory)
+    year_ok = year is not None and str(year).strip().isdigit()
+    if year_ok:
+        where.append("p.year = ?")
+        params.append(int(year))
+    status_ok = bool(status and status in ("ready", "processing", "failed", "duplicate"))
+    if status_ok:
+        where.append("p.status = ?")
+        params.append(status)
+    scanned_ok = is_scanned is not None
+    if scanned_ok:
+        where.append("p.is_scanned = ?")
+        params.append(1 if is_scanned else 0)
+    # 译文存在性用与列表列完全相同的 EXISTS 口径，避免「列显示有译文、筛选却查不到」
+    trans_ok = has_translation is not None
+    trans_exists = ("EXISTS(SELECT 1 FROM translations t WHERE t.paper_id=p.id "
+                    f"AND t.lang='zh' AND {HAS_CJK_SQL_T})")
+    if trans_ok:
+        where.append(trans_exists if has_translation else f"NOT {trans_exists}")
     clause = "WHERE " + " AND ".join(where)
-    sql = (f"SELECT {_LIST_FIELDS},"
-           f"EXISTS(SELECT 1 FROM translations t WHERE t.paper_id=p.id "
-           f"       AND t.lang='zh' AND {HAS_CJK_SQL_T}) AS has_translation, "
-           f"COUNT(*) OVER() AS total_count "
-           f"FROM papers p {clause} "
-           f"ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?")
+
+    filtered = any((bool(q and q.strip()), cat_ok, sub_ok, year_ok, status_ok,
+                    scanned_ok, trans_ok))
+    capped = bool(per_n and not filtered)
+
     with get_conn() as conn:
-        rows = conn.execute(sql, params + [limit, offset]).fetchall()
+        if capped:
+            inner = (f"SELECT {_LIST_FIELDS}, {trans_exists} AS has_translation, "
+                     "ROW_NUMBER() OVER (PARTITION BY COALESCE(p.category,'other') "
+                     "ORDER BY p.created_at DESC, p.id DESC) AS rn "
+                     f"FROM papers p {clause}")
+            sql = (f"SELECT t.*, COUNT(*) OVER() AS total_count FROM ({inner}) t "
+                   "WHERE t.rn <= ? ORDER BY t.created_at DESC, t.id DESC "
+                   "LIMIT ? OFFSET ?")
+            rows = conn.execute(sql, params + [per_n, limit, offset]).fetchall()
+            total_all = int(conn.execute(
+                f"SELECT COUNT(*) AS n FROM papers p {clause}", params).fetchone()["n"])
+        else:
+            sql = (f"SELECT {_LIST_FIELDS}, {trans_exists} AS has_translation, "
+                   f"COUNT(*) OVER() AS total_count FROM papers p {clause} "
+                   "ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?")
+            rows = conn.execute(sql, params + [limit, offset]).fetchall()
+            total_all = None
         if rows:
             total = int(rows[0]["total_count"])
         elif offset == 0:
             total = 0
         else:
-            cnt_sql = f"SELECT COUNT(*) AS n FROM papers p {clause}"
-            total = int(conn.execute(cnt_sql, params).fetchone()["n"])
+            total = int(conn.execute(
+                f"SELECT COUNT(*) AS n FROM papers p {clause}", params).fetchone()["n"])
+        if total_all is None:
+            total_all = total
+
     papers = []
     for row in rows:
         d = dict(row)
         d.pop("total_count", None)
+        d.pop("rn", None)
         d["is_scanned"] = bool(int(d.get("is_scanned") or 0))
         d["has_translation"] = bool(d.get("has_translation"))
         d["category"] = d.get("category") or "other"
         d["subcategory"] = d.get("subcategory") or ""
         papers.append(d)
     nxt = offset + len(papers)
-    return {"papers": papers, "total": total, "limit": limit,
+    return {"papers": papers, "total": total, "total_all": total_all,
+            "per_category": per_n if capped else None, "limit": limit,
             "next_cursor": str(nxt) if nxt < total else None}
 
 
@@ -630,18 +681,28 @@ def list_papers(user_id: str) -> list[dict]:
 
 def _list_bucket(user_id: str, q: str | None, category: str | None,
                  limit: int, cursor: str | None,
-                 subcategory: str | None = None) -> tuple:
-    # 二级必须进桶键：否则「计算机科学」和「计算机科学 + NLP」会共用一份
-    # 缓存字节，后者拿到前者的 23 条——缓存穿透成越权级的数据错误。
+                 subcategory: str | None = None, year: int | None = None,
+                 status: str | None = None, has_translation: bool | None = None,
+                 is_scanned: bool | None = None,
+                 per_category: int | None = None) -> tuple:
+    # 每个筛选维度都必须进桶键：否则「全部」和「计算机+NLP+2022+有译文」
+    # 会共用一份缓存字节，后者拿到前者的 23 条——缓存穿透成越权级的数据错误。
+    # bool 用 None/'1'/'0' 三态区分，不能把 False 和「未筛」混为一谈。
     return (user_id, q or "", category or "", int(limit or 30),
-            str(cursor or ""), subcategory or "")
+            str(cursor or ""), subcategory or "", "" if year is None else str(year),
+            status or "", None if has_translation is None else bool(has_translation),
+            None if is_scanned is None else bool(is_scanned),
+            "" if per_category is None else str(int(per_category)))
 
 
 
 def list_papers_payload(user_id: str, q: str | None = None,
                         category: str | None = None, limit: int = 30,
-                        cursor: str | None = None,
-                        subcategory: str | None = None) -> bytes:
+                        cursor: str | None = None, subcategory: str | None = None,
+                        year: int | None = None, status: str | None = None,
+                        has_translation: bool | None = None,
+                        is_scanned: bool | None = None,
+                        per_category: int | None = None) -> bytes:
     """返回列表接口的响应字节（已序列化），按「用户 + 版本号 + 查询参数」缓存。
 
     为什么缓存整份响应而不是只缓存行数据：阶段 4 压测实测，单次
@@ -658,7 +719,8 @@ def list_papers_payload(user_id: str, q: str | None = None,
     papers/refs 写操作时递增版本，跨进程可见。额外加 30s TTL 兜底，
     防止将来新增写路径漏掉 bump 时永久脏读。
     """
-    key = _list_bucket(user_id, q, category, limit, cursor, subcategory)
+    key = _list_bucket(user_id, q, category, limit, cursor, subcategory, year,
+                       status, has_translation, is_scanned, per_category)
     stamp = graph_version(user_id)
     bucket = _list_cache["buckets"].get(key)
     if bucket and bucket["stamp"] == stamp and time.time() - bucket["at"] < _LIST_TTL_S:
@@ -667,7 +729,8 @@ def list_papers_payload(user_id: str, q: str | None = None,
         bucket = _list_cache["buckets"].get(key)
         if bucket and bucket["stamp"] == stamp and time.time() - bucket["at"] < _LIST_TTL_S:
             return bucket["body"]
-        data = list_papers_page(user_id, q, category, limit, cursor, subcategory)
+        data = list_papers_page(user_id, q, category, limit, cursor, subcategory,
+                                year, status, has_translation, is_scanned, per_category)
         # ensure_ascii=False 与 FastAPI 默认的 JSONResponse 保持一致，
         # 否则中文标题与分类名会变成 \uXXXX，响应体积翻倍。
         body = json.dumps(data, ensure_ascii=False,
@@ -683,8 +746,11 @@ def list_papers_payload(user_id: str, q: str | None = None,
 
 def list_papers_gzip(user_id: str, q: str | None = None,
                      category: str | None = None, limit: int = 30,
-                     cursor: str | None = None,
-                     subcategory: str | None = None) -> bytes:
+                     cursor: str | None = None, subcategory: str | None = None,
+                     year: int | None = None, status: str | None = None,
+                     has_translation: bool | None = None,
+                     is_scanned: bool | None = None,
+                     per_category: int | None = None) -> bytes:
     """返回列表响应的 gzip 字节（与 payload 同一分桶缓存）。
 
     为什么要在缓存里预压缩：Starlette 的 GZipMiddleware 默认 `compresslevel=9`，
@@ -692,8 +758,10 @@ def list_papers_gzip(user_id: str, q: str | None = None,
     要占 5–7ms 单核时间，50 并发下列表 P95 因此被拉到 2s 以上（阶段 4 实测）。
     压缩结果只跟响应体有关，按同一版本号缓存后，热路径只剩一次内存拷贝。
     """
-    body = list_papers_payload(user_id, q, category, limit, cursor, subcategory)
-    key = _list_bucket(user_id, q, category, limit, cursor, subcategory)
+    body = list_papers_payload(user_id, q, category, limit, cursor, subcategory,
+                               year, status, has_translation, is_scanned, per_category)
+    key = _list_bucket(user_id, q, category, limit, cursor, subcategory, year,
+                       status, has_translation, is_scanned, per_category)
     with _list_lock:
         bucket = _list_cache["buckets"].get(key)
         if bucket and bucket.get("gz"):

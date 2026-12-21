@@ -123,7 +123,10 @@ def _check_cancel(job_id: str) -> None:
 @router.get("")
 def list_(request: Request, q: str | None = None, category: str | None = None,
           subcategory: str | None = None, cursor: str | None = None,
-          limit: int = 30, user: dict = Depends(get_current_user)):
+          limit: int = 30, year: int | None = None, status: str | None = None,
+          has_translation: bool | None = None, is_scanned: bool | None = None,
+          per_category: int | None = None,
+          user: dict = Depends(get_current_user)):
     """文库列表：瘦字段 + 关键词/分类过滤 + 游标分页。
 
     阶段 A 起返回体只含 9 个字段（id/title/category/year/num_pages/status/
@@ -136,17 +139,26 @@ def list_(request: Request, q: str | None = None, category: str | None = None,
 
     参数：`q` 标题/作者模糊匹配（不区分大小写）；`category` 是一级学科 key、
     `subcategory` 是二级方向 key，两者都可单独使用，非法值一律当「未选」而不是
-    返回空集；`limit` 默认 30、上限 100；`cursor` 是上一页返回的 `next_cursor`
-    （已展示条数的十进制串，为空表示从头开始）。
+    返回空集；`year` 发表年份、`status` 处理状态、`has_translation` 是否有中文译文、
+    `is_scanned` 是否扫描件，均为可选筛选；`limit` 默认 30、上限 100；`cursor`
+    是上一页返回的 `next_cursor`（已展示条数的十进制串，为空表示从头开始）。
+
+    `per_category` 是「每类最多几篇」（默认不传=不限制；前端裸列表传 5）。
+    关键语义：**只在没有任何筛选条件生效时才限量**——此时 SQL 用窗口函数按
+    一级学科分组各取前 N 篇；一旦带了 q/category/subcategory/year/status/
+    has_translation/is_scanned 任一筛选，限量自动失效，返回该条件下全部命中。
+    这正是「默认按类概览、想看具体某篇再加筛选条件」的交互。
     """
     if "gzip" in (request.headers.get("accept-encoding") or "").lower():
-        return Response(content=store.list_papers_gzip(user["id"], q, category,
-                                                       limit, cursor, subcategory),
+        return Response(content=store.list_papers_gzip(
+            user["id"], q, category, limit, cursor, subcategory,
+            year, status, has_translation, is_scanned, per_category),
                         media_type="application/json",
                         headers={"Content-Encoding": "gzip",
                                  "Vary": "Accept-Encoding"})
-    return Response(content=store.list_papers_payload(user["id"], q, category,
-                                                      limit, cursor, subcategory),
+    return Response(content=store.list_papers_payload(
+        user["id"], q, category, limit, cursor, subcategory,
+        year, status, has_translation, is_scanned, per_category),
                     media_type="application/json")
 
 

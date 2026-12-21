@@ -41,7 +41,8 @@
     ".next-local/types/**/*.ts",
     ".next-v32/types/**/*.ts",
     ".next-v33/types/**/*.ts",
-    ".next-v34/types/**/*.ts"
+    ".next-v34/types/**/*.ts",
+    ".next-v35/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"
