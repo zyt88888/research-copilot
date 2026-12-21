@@ -20,8 +20,8 @@ const OUT = path.resolve(__dirname, "../../docs/screenshots");
   p.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 
   await p.goto(`${BASE}/login`, { waitUntil: "networkidle" });
-  await p.fill("#login-account", "demo@local");
-  await p.fill("#login-password", "Demo1234!");
+  await p.fill("#login-account", "15182200051");
+  await p.fill("#login-password", "kyxzs12345678");
   await p.click('.auth-submit[type="submit"]');
   await p.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 30000 });
   await p.waitForLoadState("networkidle");

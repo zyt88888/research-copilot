@@ -11,30 +11,30 @@
 | README | 项目介绍、技术架构、安装运行、团队信息 | `README.md` | ✅ |
 | 环境配置 | 环境变量模板 + 依赖清单 | `backend/.env.example`、`backend/requirements.txt`、`web/package.json` + 锁文件 | ✅ |
 | 技术文档 | PDF，≤30 页，含 AI 选型与创新点 | `docs/tech-doc.pdf`（25 页，v1.1） | ✅ |
-| 演示视频 | 5–8 分钟，MP4，≥1080p，普通话 | `docs/demo-video-1080p.mp4`（6 分 14 秒 / 1920×1080 / MP4 + SRT 字幕）；脚本见 `docs/demo-video-script.md` | ✅ |
+| 演示视频 | 5–8 分钟，MP4，≥1080p，普通话 | 待重新录制后替换；现有 `docs/demo-video-1080p.mp4` 为旧版占位，不作为最终成片；脚本见 `docs/demo-video-script.md` | ⏳ |
 | 在线演示 | 公网可访问，评审期可用 | https://research-copilot-demo-35667.app.workbuddy.host/?sharecode=KDLPLBD2OB （浏览器实测登录页正常、`/api/health` 返回 ok:true） | ✅ |
-| 体验账号 | 需登录时提供评审专用账号 | `demo@local` / `Demo1234!`（23 篇论文 + 8,527 切片；登录实测 200） | ✅ |
+| 体验账号 | 需登录时提供评审专用账号 | `15182200051` / `kyxzs12345678`（23 篇论文 + 8,527 切片；登录实测 200） | ✅ |
 | 敏感信息 | 不得出现密钥，须用环境变量 | 已扫描：源码无硬编码 Key，模板全为空 | ✅ |
 
 ## 二、需你确认/补充的项
 
-1. **仓库内容同步**：✅ 已推送完成 —— 远端 `https://github.com/zyt88888/research-copilot` 已是最新版（49 次提交、完整测试、演示视频、个人赛实名），远端 HEAD 与本地一致。
+1. **仓库内容同步**：✅ 已推送完成 —— 远端 `https://github.com/zyt88888/research-copilot` 已是最新版（49 次提交、完整测试、个人赛实名；演示视频待重新录制后替换），远端 HEAD 与本地一致。
 
-2. **在线演示**：✅ 已重新发布 —— https://research-copilot-demo-35667.app.workbuddy.host/?sharecode=KDLPLBD2OB （公网访问；浏览器实测登录页正常渲染、`/api/health` 返回 `ok:true`）。体验账号 `demo@local` / `Demo1234!`（登录实测 200，23 篇论文演示库已铺入）。旧链接 `research-copilot-demo.app.workbuddy.host` 已失效，请改用新链接。
+2. **在线演示**：✅ 已重新发布 —— https://research-copilot-demo-35667.app.workbuddy.host/?sharecode=KDLPLBD2OB （公网访问；浏览器实测登录页正常渲染、`/api/health` 返回 `ok:true`）。体验账号 `15182200051` / `kyxzs12345678`（登录实测 200，23 篇论文演示库已铺入）。旧链接 `research-copilot-demo.app.workbuddy.host` 已失效，请改用新链接。
 
-3. **演示视频成片**：✅ 已在仓库中 —— `docs/demo-video-1080p.mp4`（6 分 14 秒 / 1920×1080 / MP4，含 SRT 中文字幕），符合 2.2 要求。`docs/demo-video-script.md` 为配套分镜脚本（如需重录可参考）。
+3. **演示视频成片**：⏳ 待重新录制后替换 —— 现有 `docs/demo-video-1080p.mp4`（6 分 14 秒 / 1920×1080 / MP4，含 SRT 中文字幕）为旧版占位，不作为最终提交成片；`docs/demo-video-script.md` 为已备好的分镜脚本与讲解词，拿到新录制文件后直接替换即可。
 
 4. **团队信息**：✅ 已按个人赛实名填写（见 README §12）：参赛者 张郁婷，指导教师 刘天强。
 
 ## 三、本地复现演示数据（已随包提供）
 
-`data/demo/` 内含预置演示库（23 篇论文 / 8,527 切片 / 1,139 参考文献 / 796 译文）与对应 PDF、缩略图，用 `demo@local` 账号即可看到完整数据：
+`data/demo/` 内含预置演示库（23 篇论文 / 8,527 切片 / 1,139 参考文献 / 796 译文）与对应 PDF、缩略图，用 `15182200051` 账号即可看到完整数据：
 
 ```bash
 cd backend
 DATA_DIR=../data/demo DB_PATH=../data/demo/app.db \
   python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-# 前端见 README §7.0；打开 /login，账号 demo@local，密码 Demo1234!（仅本地演示）
+# 前端见 README §7.0；打开 /login，账号 15182200051，密码 kyxzs12345678（仅本地演示）
 ```
 
 > 注：仓库根目录的 `data/app.db` 为空库，是**线上多用户部署**的正确初始状态（每位注册者从空库开始）；演示数据单独放在 `data/demo/`，两者不冲突。
@@ -62,7 +62,7 @@ DATA_DIR=../data/demo DB_PATH=../data/demo/app.db \
 
 ## 六、仓库推送（需你本人执行，1 分钟）
 
-仓库 `https://github.com/zyt88888/research-copilot` 已存在且为 Public，但远端仍是 11 月旧版。本地最新版（48 次提交 + 完整测试 + 演示视频 + 个人赛实名）已整理成一个干净仓库，路径：
+仓库 `https://github.com/zyt88888/research-copilot` 已存在且为 Public，但远端仍是 11 月旧版。本地最新版（48 次提交 + 完整测试 + 个人赛实名；演示视频待重新录制后替换）已整理成一个干净仓库，路径：
 
 ```
 D:/WorkBuddy1/2026-12-21-18-57-08/research-copilot
@@ -77,6 +77,6 @@ git branch -M master
 git push -u origin master --force
 ```
 
-> `--force` 是因为远端是旧版且历史分叉；推送后远端即与本地完全一致（48 次提交、测试、视频齐全）。
+> `--force` 是因为远端是旧版且历史分叉；推送后远端即与本地完全一致（48 次提交、测试齐全；演示视频待重新录制后替换）。
 > 若你更习惯 Gitee 或其他仓库名，把上面 URL 换掉即可。
 > 推送完成后告诉我，我会用连接器核对远端文件与 README 显示是否正常。

@@ -10,7 +10,7 @@
 演示 / 评测场景（老数据已经挂在不可登录的 legacy@local 上，需要一个能登录的账号）:
 
     # 一条命令建演示账号并接管全部存量，密码会打印在终端
-    python scripts/migrate_add_users.py --owner demo@local --create --take-over-legacy
+    python scripts/migrate_add_users.py --owner 15182200051 --create --take-over-legacy
 
 设计要点：
 - **幂等**：只处理 `user_id=''` 的行；重复跑不会重复插入，也不会把已经归属

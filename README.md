@@ -4,9 +4,9 @@
 
 Lite 版零外部依赖即可启动（无 API Key 自动降级离线模式），配置 DeepSeek 后全部模块切换为 LLM 模式。
 
-> **提交信息**：源代码仓库 <https://github.com/zyt88888/research-copilot>（Public，含完整提交历史）　·　技术文档 `docs/tech-doc.pdf`（25 页）　·　演示视频 `docs/demo-video-1080p.mp4`（6 分 14 秒 / 1080p）　·　个人赛：张郁婷（指导教师 刘天强）
+> **提交信息**：源代码仓库 <https://github.com/zyt88888/research-copilot>（Public，含完整提交历史）　·　技术文档 `docs/tech-doc.pdf`（25 页）　·　演示视频 待重新录制后替换（脚本见 `docs/demo-video-script.md`）　·　个人赛：张郁婷（指导教师 刘天强）
 >
-> **在线演示**：<https://research-copilot-demo-35667.app.workbuddy.host/?sharecode=KDLPLBD2OB>（公网可访问，Lite 离线模式）。评审体验账号：`demo@local` / 密码 `Demo1234!`（23 篇论文、8,527 切片演示库）。
+> **在线演示**：<https://research-copilot-demo-35667.app.workbuddy.host/?sharecode=KDLPLBD2OB>（公网可访问，Lite 离线模式）。评审体验账号：`15182200051` / 密码 `kyxzs12345678`（23 篇论文、8,527 切片演示库）。
 
 ---
 
@@ -167,7 +167,7 @@ Windows 可直接双击 `scripts/start.bat` 与 `scripts/start-all.bat`。
 ```bash
 cd backend
 # 建演示账号并接管全部存量；密码会随机生成并打印一次
-python scripts/migrate_add_users.py --owner demo@local --create --take-over-legacy
+python scripts/migrate_add_users.py --owner 15182200051 --create --take-over-legacy
 # 想把存量挂到自己已注册的账号上（先在界面注册）：
 python scripts/migrate_add_users.py --owner you@example.com --take-over-legacy
 ```
@@ -784,13 +784,13 @@ DATA_DIR=<repo>/data/accept_b python scripts/accept_stage_b.py            # 终�
 （把已归属 legacy 的数据整体转给目标账号），可以配合 `--create` 一条命令建号：
 
 ```
-$ python scripts/migrate_add_users.py --owner demo@local --create --take-over-legacy
+$ python scripts/migrate_add_users.py --owner 15182200051 --create --take-over-legacy
 待归属行数：全部 0
-已创建账号 demo@local（id=87ea22d2…）
+已创建账号 15182200051（id=87ea22d2…）
   初始密码：Demofb4e8c!2       ← 只显示这一次
-已把 legacy@local 名下的 10985 行转给 demo@local
+已把 legacy@local 名下的 10985 行转给 15182200051
 剩余未归属：0
-用 demo@local 登录后即可在自己的文库看到这批文献。
+用 15182200051 登录后即可在自己的文库看到这批文献。
 ```
 
 实测该账号登录后 `/api/papers` 返回 23 篇、`/stats` 为 23、任意一篇的
@@ -1547,7 +1547,7 @@ pathname.startsWith(p + "/")`——直接 `startsWith("/o")` 会把 `/onboard` �
 
 ## 7. 演示
 
-**演示视频**：成片 [`docs/demo-video-1080p.mp4`](docs/demo-video-1080p.mp4)（6 分 14 秒、1920×1080、MP4，普通话讲解配中文字幕），配套字幕 [`docs/demo-video-1080p.srt`](docs/demo-video-1080p.srt)；分镜脚本与逐段讲解词见 [`docs/demo-video-script.md`](docs/demo-video-script.md)。
+**演示视频**：最终成片待重新录制后替换；仓库内现有 `docs/demo-video-1080p.mp4` 为旧版占位，不作为最终提交成片。配套字幕 `docs/demo-video-1080p.srt`、分镜脚本与逐段讲解词见 [`docs/demo-video-script.md`](docs/demo-video-script.md)。
 
 评分点与代码的对应关系（能力 → 页面 → 接口 → 代码 → 截图）见各章说明；技术文档见 [`docs/tech-doc.pdf`](docs/tech-doc.pdf)（见文档头部标注页数，含架构图、AI 选型理由、集成方式、优化策略与创新点）。
 
@@ -1565,9 +1565,9 @@ BACKEND_INTERNAL=http://127.0.0.1:8000 npm run build
 BACKEND_INTERNAL=http://127.0.0.1:8000 npx next start -p 3100
 ```
 
-打开 <http://127.0.0.1:3100/login>，账号 `demo@local` / 密码 `Demo1234!`
+打开 <http://127.0.0.1:3100/login>，账号 `15182200051` / 密码 `kyxzs12345678`
 （**仅本地演示**，不要用于任何公网部署）。`data/demo` 是 `data/app.db` 的副本，
-用 `migrate_add_users.py --owner demo@local --create --take-over-legacy` 把
+用 `migrate_add_users.py --owner 15182200051 --create --take-over-legacy` 把
 23 篇存量挂到该账号；跑坏了删掉整个目录重建即可。PDF 与缩略图需要一并从
 `data/uploads`、`data/thumbnails` 复制过去，否则「阅读原文」会 404。
 
@@ -1649,7 +1649,7 @@ flowchart TD
 | 自动化测试 | `backend/tests/`：117 条测试全部通过，0 跳过（2026-11-18 实测） |
 | 评测报告 | `AGENT_BENCHMARK.md`（10 任务成功率 10/10） |
 | 评分映射 | 见 `README.md` §14 提交材料自查清单与 `SUBMISSION.md`（评分点与文件落点对应） |
-| 演示视频 | 成片 `docs/demo-video-1080p.mp4`（6 分 14 秒、1920×1080、MP4）已完成；分镜脚本与讲解词见 `docs/demo-video-script.md` |
+| 演示视频 | 待重新录制后替换；现有 `docs/demo-video-1080p.mp4` 为旧版占位，不作为最终成片；分镜脚本与讲解词见 `docs/demo-video-script.md` |
 
 冷启动：
 
@@ -1687,8 +1687,8 @@ docker compose up -d --build     # 首次构建较慢，之后秒级
 | Git 记录 | 完整提交历史 | `git log`（40+ 次提交，含分阶段开发记录） | ✅ |
 | 环境配置 | 环境变量模板 + 依赖清单 | `backend/.env.example`、`backend/requirements.txt`、`web/package.json` + 锁文件 | ✅ |
 | 在线演示 | 公网可访问地址 | <https://research-copilot-demo-35667.app.workbuddy.host/?sharecode=KDLPLBD2OB>（公网可访问，浏览器实测登录页正常渲染、`/api/health` 返回 `ok:true`） | ✅ |
-| 体验账号 | 需登录时提供评审专用账号 | `demo@local` / `Demo1234!`（23 篇论文、8,527 切片演示库；登录实测返回 200）；演示站另支持手机号注册 | ✅ |
-| 演示视频 | 5–8 分钟、MP4、≥1080p、普通话 | `docs/demo-video-1080p.mp4`（6 分 14 秒 / 1920×1080 / MP4，普通话讲解 + 中文字幕 SRT）；分镜脚本见 `docs/demo-video-script.md` | ✅ |
+| 体验账号 | 需登录时提供评审专用账号 | `15182200051` / `kyxzs12345678`（23 篇论文、8,527 切片演示库；登录实测返回 200）；演示站另支持手机号注册 | ✅ |
+| 演示视频 | 5–8 分钟、MP4、≥1080p、普通话 | 待重新录制后替换；现有 `docs/demo-video-1080p.mp4` 为旧版占位，不作为最终成片；分镜脚本见 `docs/demo-video-script.md` | ⏳ |
 | 技术文档 | PDF、≤30 页、含 AI 选型与创新点 | `docs/tech-doc.pdf`（见文档头部标注页数，≤30 页） | ✅ |
 
 **敏感信息自查**：本仓库为公开脱敏版，`.env.example` 中所有密钥字段均为空；`start.sh` 仅注入空值与本地回环配置；已扫描源码，无硬编码的 `sk-` 类 API Key。真实密钥一律由部署环境注入。
