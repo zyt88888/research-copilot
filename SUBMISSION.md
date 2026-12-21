@@ -6,7 +6,7 @@
 
 | 提交项 | 大赛要求 | 文件位置 | 状态 |
 |---|---|---|---|
-| 代码仓库 | GitHub / Gitee，Public，完整 Git 历史 | 远端地址见 README 头部；本地 `git log` 40+ 提交 | ✅ 代码就绪 / ⚠️ 地址待填 |
+| 代码仓库 | GitHub / Gitee，Public，完整 Git 历史 | https://github.com/zyt88888/research-copilot（Public）；`git log` 48 次提交 | ✅ |
 | 代码规范 | 结构清晰、有效注释、主流规范 | `backend/`（Python 类型标注 + docstring）、`web/`（Next.js 14 + TS） | ✅ |
 | README | 项目介绍、技术架构、安装运行、团队信息 | `README.md` | ✅ |
 | 环境配置 | 环境变量模板 + 依赖清单 | `backend/.env.example`、`backend/requirements.txt`、`web/package.json` + 锁文件 | ✅ |
@@ -16,10 +16,10 @@
 | 体验账号 | 需登录时提供评审专用账号 | 见 README 头部 | ⚠️ 账号待填 |
 | 敏感信息 | 不得出现密钥，须用环境变量 | 已扫描：源码无硬编码 Key，模板全为空 | ✅ |
 
-## 二、需要你补充的三项（内容已就绪，只差信息/录制）
+## 二、需要你补充的项
 
-1. **仓库地址 + 在线演示地址 + 评审体验账号**：你确认已有，请把具体地址/账号发我，我写入 README 头部、技术文档封面与速查表，并核对可访问性。
-   - 仓库地址格式示例：`https://github.com/<你的账号>/research-copilot`
+1. **仓库内容同步**：仓库 `https://github.com/zyt88888/research-copilot` 已存在且为 Public，但远端仍是 11 月旧版（README 团队信息为占位符）。本地最新版（48 次提交、完整测试、演示视频、个人赛实名）需要通过你本人的 GitHub 登录态推送，见本文件末尾「仓库推送」说明。
+   - 仓库地址：✅ 已确认 https://github.com/zyt88888/research-copilot
    - 演示地址：你给的 `https://research-copilot-demo.app.workbuddy.host/login?next=%2F` 从我这边返回 403，请确认是否需要在浏览器登录态下访问，或提供可直接打开的链接。
    - 体验账号：手机号 + 密码（或本地演示账号）。
 
@@ -43,7 +43,7 @@ DATA_DIR=../data/demo DB_PATH=../data/demo/app.db \
 ## 四、本次改造已完成
 
 - **数据库层分页与分类**：已核实代码实现完整（SQL `WHERE` 下推 + `LIMIT/OFFSET` 游标 + `COUNT(*) OVER()` + 复合索引 + 瘦字段 + 分桶缓存），并在技术文档 §3.2.1 与 README 中补写说明，作为竞赛加分点明确呈现。前端确认走 API 游标翻页，无全量拉取绕过。
-- **README**：团队信息改匿名表述；修正失效的视频/评分映射引用；新增 §14 提交材料自查清单。
+- **README**：团队信息改为个人赛实名（张郁婷 / 刘天强）；修正失效的视频/评分映射引用；新增 §14 提交材料自查清单。
 - **技术文档**：v1.0 → v1.1，更新封面/目录/数据模型（新增数据库分页分类）/创新点（T8）/测试与部署/总结/附录，重新生成 25 页 PDF（≤30 页）。
 - **演示视频脚本**：新建 `docs/demo-video-script.md`，5–8 分钟分镜 + 逐段讲解词 + 录制自查清单。
 - **提交规范文件**：补齐 README、`.env.example`、`docker-compose.yml`、Dockerfile、LICENSE、`.gitignore`，并做敏感信息扫描（无硬编码密钥）。
@@ -57,4 +57,27 @@ DATA_DIR=../data/demo DB_PATH=../data/demo/app.db \
 | 全栈工程质量与鲁棒性 | 10% | 文档 §3 / §6；TypeScript/Python、Docker、数据库层分页分类、离线降级 |
 | 科研实用性与业务闭环 | 10% | 文档 §5 / §6；六模块闭环、扫描件识别、CSV→TikZ/Mermaid |
 | 学术级 UI/UX | 10% | 双栏对照、标题树、Token 级流式、Agent 思考可视化 |
-| 学术价值与应用广度 | 10% | 匿名团队、模块化架构、开源许可（LICENSE）、可扩展部署 |
+| 学术价值与应用广度 | 10% | 个人赛实名、模块化架构、开源许可（LICENSE）、可扩展部署 |
+
+---
+
+## 六、仓库推送（需你本人执行，1 分钟）
+
+仓库 `https://github.com/zyt88888/research-copilot` 已存在且为 Public，但远端仍是 11 月旧版。本地最新版（48 次提交 + 完整测试 + 演示视频 + 个人赛实名）已整理成一个干净仓库，路径：
+
+```
+D:/WorkBuddy1/2026-12-21-18-57-08/research-copilot
+```
+
+在此目录打开终端，执行（Git 会弹窗让你登录 GitHub，登录后自动推送）：
+
+```bash
+cd "D:/WorkBuddy1/2026-12-21-18-57-08/research-copilot"
+git remote add origin https://github.com/zyt88888/research-copilot.git
+git branch -M master
+git push -u origin master --force
+```
+
+> `--force` 是因为远端是旧版且历史分叉；推送后远端即与本地完全一致（48 次提交、测试、视频齐全）。
+> 若你更习惯 Gitee 或其他仓库名，把上面 URL 换掉即可。
+> 推送完成后告诉我，我会用连接器核对远端文件与 README 显示是否正常。

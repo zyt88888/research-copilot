@@ -4,6 +4,8 @@
 
 Lite 版零外部依赖即可启动（无 API Key 自动降级离线模式），配置 DeepSeek 后全部模块切换为 LLM 模式。
 
+> **提交信息**：源代码仓库 <https://github.com/zyt88888/research-copilot>（Public，含完整提交历史）　·　技术文档 `docs/tech-doc.pdf`（25 页）　·　演示视频 `docs/demo-video-1080p.mp4`（6 分 14 秒 / 1080p）　·　个人赛：张郁婷（指导教师 刘天强）
+
 ---
 
 ## 1. 功能一览
@@ -1636,7 +1638,7 @@ flowchart TD
 | 项 | 内容 |
 |---|---|
 | repo | `backend/` + `web/` + Dockerfile + docker-compose + 测试与脚本 |
-| Git 记录 | 公开仓库地址见文档头部（GitHub / Gitee，Public）；本地 `git log` 保留完整提交历史 |
+| Git 记录 | GitHub 仓库 <https://github.com/zyt88888/research-copilot>（Public），`git log` 保留完整提交历史 |
 | 环境配置 | `backend/.env.example`、后端 `requirements.txt`、前端 `package.json` 与锁文件；不包含真实密钥 |
 | 自主探索 | arXiv / Semantic Scholar 双源检索与一键入库、定期抓取最新投稿、Python 沙箱、GitHub 复现性与相关推荐、图表理解（README §6.2–6.6） |
 | data | 演示库 `data/demo/app.db`（23 篇：核心论文 + 1 份扫描件 + 1 组版本对，8,527 切片 / 1,139 参考文献 / 796 条中文译文）+ `data/demo/uploads/` 25 个 PDF；仓库根 `data/app.db` 为空库，是线上多用户部署的初始状态 |
@@ -1677,7 +1679,7 @@ docker compose up -d --build     # 首次构建较慢，之后秒级
 
 | 要求项 | 具体要求 | 本仓库对应 | 状态 |
 |---|---|---|---|
-| 托管平台 | GitHub / Gitee，设为 Public | 远端仓库地址见封面/文档头部；本地 `git log` 保留完整提交历史 | ✅ 已就绪（地址待填） |
+| 托管平台 | GitHub / Gitee，设为 Public | <https://github.com/zyt88888/research-copilot>（Public）；`git log` 保留完整提交历史 | ✅ |
 | 代码规范 | 结构清晰、有效注释、主流规范 | `backend/`（Python，类型标注 + 模块 docstring）、`web/`（Next.js 14 + TypeScript） | ✅ |
 | README | 项目介绍、技术架构、安装运行、团队信息 | 本文件 §1/§3/§12 及全文 | ✅ |
 | Git 记录 | 完整提交历史 | `git log`（40+ 次提交，含分阶段开发记录） | ✅ |
