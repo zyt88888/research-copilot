@@ -1584,6 +1584,13 @@ BACKEND_INTERNAL=http://127.0.0.1:8000 npx next start -p 3100
 23 篇存量挂到该账号；跑坏了删掉整个目录重建即可。PDF 与缩略图需要一并从
 `data/uploads`、`data/thumbnails` 复制过去，否则「阅读原文」会 404。
 
+> **演示数据从哪来**：演示库 `data/demo/`（23 篇论文 / 8,527 切片 / 1,139 参考文献 /
+> 796 条中文译文，含扫描件与版本对样例）体积约 60 MB，**不收录进 Git 仓库**，
+> 随竞赛提交压缩包 `research-copilot_2026-12-22_v13-competition.zip` 一并提供——
+> 解压后 `data/demo/` 就在位，上面这段命令可直接跑通。只 clone 仓库的话，
+> 按 §3 的标准流程启动会得到一个空库（新注册用户从零开始，符合多用户部署预期）；
+> 想立刻看演示效果，直接访问在线演示站并用上面的评审账号登录即可。
+
 ### 7.1 界面截图（演示库 23 篇）
 
 | 文库（去重 + 扫描件标记） | 问答（证据溯源） |
@@ -1656,7 +1663,7 @@ flowchart TD
 | Git 记录 | GitHub 仓库 <https://github.com/zyt88888/research-copilot>（Public），`git log` 保留完整提交历史 |
 | 环境配置 | `backend/.env.example`、后端 `requirements.txt`、前端 `package.json` 与锁文件；不包含真实密钥 |
 | 自主探索 | arXiv / Semantic Scholar 双源检索与一键入库、定期抓取最新投稿、Python 沙箱、GitHub 复现性与相关推荐、图表理解（README §6.2–6.6） |
-| data | 演示库 `data/demo/app.db`（23 篇：核心论文 + 1 份扫描件 + 1 组版本对，8,527 切片 / 1,139 参考文献 / 796 条中文译文）+ `data/demo/uploads/` 25 个 PDF；仓库根 `data/app.db` 为空库，是线上多用户部署的初始状态 |
+| data | 运行期 SQLite 主库 `data/app.db` **不进版本库**（部署时由后端按需创建，是线上多用户部署的初始状态：每位注册者从空库开始）；演示库 `data/demo/app.db`（23 篇：核心论文 + 1 份扫描件 + 1 组版本对，8,527 切片 / 1,139 参考文献 / 796 条中文译文）+ `data/demo/uploads/` 25 个 PDF 随竞赛提交压缩包提供 |
 | README | 本文件（项目介绍、技术架构、安装运行、API、评测、局限与团队信息） |
 | 技术文档 | `docs/tech-doc.pdf`（v1.1，25 页，含项目概述、需求分析、系统架构、AI 选型/集成/优化、核心功能、测试部署、总结与技术创新/应用创新） |
 | 自动化测试 | `backend/tests/`：117 条测试全部通过，0 跳过（2026-11-18 实测） |

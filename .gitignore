@@ -29,6 +29,8 @@ data/backup/
 data/cache/
 data/app.db-wal
 data/app.db-shm
+# 运行期 SQLite 主库：不进版本库（每次部署由后端按需创建，演示数据另见 data/demo/）
+data/app.db
 # 阶段 B：按用户分家的文件目录（uploads / thumbnails / figures / artifacts）
 data/users/
 data/code_artifacts/
