@@ -446,9 +446,35 @@ _LIST_FIELDS = ("p.id,p.title,p.category,p.subcategory,p.year,p.num_pages,p.stat
                 "p.created_at,p.is_scanned")
 
 
+def _parse_years(value) -> list[int]:
+    """把年份参数归一成「升序去重的整数列表」。
+
+    支持三种写法：`2022`、`"2022,2021"`、`[2022, 2021]`——前端的多选年份
+    用逗号串传，后端展开成 `p.year IN (...)`，一次查询命中多个年份。
+
+    非法值（空串、非数字、明显越界）一律丢弃：前端传个乱码进来不该变成
+    「空文库」，也不该让整条 WHERE 变形。
+    """
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple, set)):
+        raw = [str(v) for v in value]
+    else:
+        raw = str(value).split(",")
+    out: set[int] = set()
+    for item in raw:
+        item = item.strip()
+        if not item.isdigit():
+            continue
+        y = int(item)
+        if 1000 <= y <= 2999:      # 合理出版年份区间
+            out.add(y)
+    return sorted(out)
+
+
 def list_papers_page(user_id: str, q: str | None = None, category: str | None = None,
                      limit: int = 30, cursor: str | None = None,
-                     subcategory: str | None = None, year: int | None = None,
+                     subcategory: str | None = None, year: int | str | list[int] | None = None,
                      status: str | None = None, has_translation: bool | None = None,
                      is_scanned: bool | None = None,
                      per_category: int | None = None) -> dict:
@@ -499,10 +525,12 @@ def list_papers_page(user_id: str, q: str | None = None, category: str | None = 
     if sub_ok:
         where.append("p.subcategory = ?")
         params.append(subcategory)
-    year_ok = year is not None and str(year).strip().isdigit()
+    # 年份支持多选：year=2022,2021 → p.year IN (?,?)
+    years = _parse_years(year)
+    year_ok = bool(years)
     if year_ok:
-        where.append("p.year = ?")
-        params.append(int(year))
+        where.append("p.year IN (%s)" % ",".join("?" * len(years)))
+        params += years
     status_ok = bool(status and status in ("ready", "processing", "failed", "duplicate"))
     if status_ok:
         where.append("p.status = ?")
@@ -521,7 +549,6 @@ def list_papers_page(user_id: str, q: str | None = None, category: str | None = 
 
     # 一级学科（cat_ok）只是「看哪一类」的切换，不算下钻条件：选中
     # 「计算机科学」仍应是该类概览（每类最多 N 篇），而不是把整类一次铺开。
-    # 只有施加了额外限制条件（关键词/二级方向/年份/状态/译文/扫描件）才解除上限。
     # 只有「额外限制条件」（关键词/年份/状态/译文/扫描件）才解除每类 N 篇上限。
     # 分类本身——一级学科、二级方向——只是「在哪一类里看」的浏览维度：
     # 选「计算机科学」或「自然语言处理」都仍是概览（类内最多 N 篇），
@@ -557,6 +584,12 @@ def list_papers_page(user_id: str, q: str | None = None, category: str | None = 
                 f"SELECT COUNT(*) AS n FROM papers p {clause}", params).fetchone()["n"])
         if total_all is None:
             total_all = total
+        # 年份下拉的选项来源：全库 distinct 年份，**与当前筛选无关**。
+        # 若从「当前这页论文」里取年份，就会出现死循环：选了 2026 → 结果为空
+        # → 下拉里只剩 2026 甚至整条空白 → 用户再也换不回别的年份。
+        available_years = [int(r["year"]) for r in conn.execute(
+            "SELECT DISTINCT year FROM papers WHERE user_id=? AND year IS NOT NULL "
+            "ORDER BY year DESC", [user_id]).fetchall()]
 
     papers = []
     for row in rows:
@@ -571,6 +604,7 @@ def list_papers_page(user_id: str, q: str | None = None, category: str | None = 
     nxt = offset + len(papers)
     return {"papers": papers, "total": total, "total_all": total_all,
             "per_category": per_n if capped else None, "limit": limit,
+            "available_years": available_years,
             "next_cursor": str(nxt) if nxt < total else None}
 
 
@@ -691,15 +725,18 @@ def list_papers(user_id: str) -> list[dict]:
 
 def _list_bucket(user_id: str, q: str | None, category: str | None,
                  limit: int, cursor: str | None,
-                 subcategory: str | None = None, year: int | None = None,
+                 subcategory: str | None = None, year: int | str | list[int] | None = None,
                  status: str | None = None, has_translation: bool | None = None,
                  is_scanned: bool | None = None,
                  per_category: int | None = None) -> tuple:
     # 每个筛选维度都必须进桶键：否则「全部」和「计算机+NLP+2022+有译文」
     # 会共用一份缓存字节，后者拿到前者的 23 条——缓存穿透成越权级的数据错误。
     # bool 用 None/'1'/'0' 三态区分，不能把 False 和「未筛」混为一谈。
+    # 年份用归一化后的逗号串：2021,2022 与 2022,2021 是同一份缓存，
+    # 且单值 2022 与多值 [2022] 也必须命中同一个桶。
     return (user_id, q or "", category or "", int(limit or 30),
-            str(cursor or ""), subcategory or "", "" if year is None else str(year),
+            str(cursor or ""), subcategory or "",
+            ",".join(str(y) for y in _parse_years(year)),
             status or "", None if has_translation is None else bool(has_translation),
             None if is_scanned is None else bool(is_scanned),
             "" if per_category is None else str(int(per_category)))
@@ -709,7 +746,7 @@ def _list_bucket(user_id: str, q: str | None, category: str | None,
 def list_papers_payload(user_id: str, q: str | None = None,
                         category: str | None = None, limit: int = 30,
                         cursor: str | None = None, subcategory: str | None = None,
-                        year: int | None = None, status: str | None = None,
+                        year: int | str | list[int] | None = None, status: str | None = None,
                         has_translation: bool | None = None,
                         is_scanned: bool | None = None,
                         per_category: int | None = None) -> bytes:
@@ -757,7 +794,7 @@ def list_papers_payload(user_id: str, q: str | None = None,
 def list_papers_gzip(user_id: str, q: str | None = None,
                      category: str | None = None, limit: int = 30,
                      cursor: str | None = None, subcategory: str | None = None,
-                     year: int | None = None, status: str | None = None,
+                     year: int | str | list[int] | None = None, status: str | None = None,
                      has_translation: bool | None = None,
                      is_scanned: bool | None = None,
                      per_category: int | None = None) -> bytes:

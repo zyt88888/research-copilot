@@ -24,12 +24,14 @@ export type Paper = {
 export type PaperPage = {
   papers: Paper[]; total: number; total_all: number; limit: number;
   per_category: number | null; next_cursor: string | null;
+  /** 全库 distinct 年份（与当前筛选无关），用于渲染年份多选控件 */
+  available_years: number[];
 };
 
 export async function listPapers(opts: {
   category?: string; subcategory?: string;
   cursor?: string; limit?: number;
-  q?: string; year?: number | null; status?: string;
+  q?: string; year?: number | number[] | null; status?: string;
   hasTranslation?: boolean | null; isScanned?: boolean | null;
   perCategory?: number | null;
 } = {}): Promise<PaperPage> {
@@ -42,7 +44,10 @@ export async function listPapers(opts: {
   if (opts.cursor) qs.set("cursor", opts.cursor);
   // 库内关键词（标题/作者）；与 arXiv 在线检索是两回事
   if (opts.q && opts.q.trim()) qs.set("q", opts.q.trim());
-  if (opts.year) qs.set("year", String(opts.year));
+  // 年份支持多选：单值与数组统一转成逗号串，后端展开成 p.year IN (...)
+  const ys = opts.year == null ? []
+    : (Array.isArray(opts.year) ? opts.year : [opts.year]);
+  if (ys.length) qs.set("year", ys.join(","));
   if (opts.status) qs.set("status", opts.status);
   // 三态：null=不筛（不带参数），true/false 都要如实带出
   if (opts.hasTranslation !== undefined && opts.hasTranslation !== null)
@@ -54,6 +59,7 @@ export async function listPapers(opts: {
   return {
     papers: j.papers || [], total: j.total ?? 0, total_all: j.total_all ?? j.total ?? 0,
     limit: j.limit ?? 30, per_category: j.per_category ?? null,
+    available_years: j.available_years ?? [],
     next_cursor: j.next_cursor ?? null,
   };
 }

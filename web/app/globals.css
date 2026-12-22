@@ -949,14 +949,55 @@ img { border-radius: var(--r-sm); }
   font-weight: 500;
 }
 
-/* 库内筛选条：搜索框 + 年份/状态/译文/扫描件下拉 + 清除。
-   与分类条同一套变量，窄屏自动换行；只在这里新增，不改动分类条样式。 */
+/* 库内筛选条：搜索框 + 年份多选 + 状态/译文/扫描件下拉 + 清除。
+   与分类条同一套变量，窄屏自动换行；只在这里新增，不改动分类条样式。
+
+   sticky：筛选条固定在视口顶部，用户滚到列表深处也能直接改条件，
+   不用再滚回上方找筛选器（筛选后结果就在它下方展开）。 */
 .lib-filter {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  position: sticky;
+  top: 48px;              /* 让开顶部固定栏（.topbar sticky top:0，约 46px 高） */
+  z-index: 20;            /* 低于顶栏(50)，高于列表内容 */
+  background: var(--card);
+  padding: 8px 0;
+  box-shadow: 0 6px 10px -8px rgba(40, 37, 34, 0.18);
 }
+/* 年份多选：胶囊标签，点选/取消即生效，可同时选几年 */
+.lib-years {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.lib-years-label {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.year-chip {
+  min-height: 30px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s;
+}
+.year-chip:hover { border-color: var(--brand); color: var(--ink); }
+.year-chip.on {
+  background: rgba(232, 144, 118, 0.16);
+  color: var(--brand-dark);
+  border-color: var(--brand);
+  border-style: solid;
+  font-weight: 500;
+}
+.year-chip:focus-visible { outline: none; box-shadow: var(--shadow-glow); }
 .lib-search {
   display: flex;
   align-items: center;

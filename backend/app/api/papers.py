@@ -123,7 +123,7 @@ def _check_cancel(job_id: str) -> None:
 @router.get("")
 def list_(request: Request, q: str | None = None, category: str | None = None,
           subcategory: str | None = None, cursor: str | None = None,
-          limit: int = 30, year: int | None = None, status: str | None = None,
+          limit: int = 30, year: str | None = None, status: str | None = None,
           has_translation: bool | None = None, is_scanned: bool | None = None,
           per_category: int | None = None,
           user: dict = Depends(get_current_user)):
@@ -139,9 +139,15 @@ def list_(request: Request, q: str | None = None, category: str | None = None,
 
     参数：`q` 标题/作者模糊匹配（不区分大小写）；`category` 是一级学科 key、
     `subcategory` 是二级方向 key，两者都可单独使用，非法值一律当「未选」而不是
-    返回空集；`year` 发表年份、`status` 处理状态、`has_translation` 是否有中文译文、
-    `is_scanned` 是否扫描件，均为可选筛选；`limit` 默认 30、上限 100；`cursor`
+    返回空集；`year` 发表年份，**支持多选**（`year=2022,2021`，后端展开成
+    `p.year IN (...)`，一次查询命中多个年份）；`status` 处理状态、
+    `has_translation` 是否有中文译文、`is_scanned` 是否扫描件，均为可选筛选；
+    `limit` 默认 30、上限 100；`cursor`
     是上一页返回的 `next_cursor`（已展示条数的十进制串，为空表示从头开始）。
+
+    返回体里的 `available_years` 是**该用户全库的 distinct 年份**（与当前筛选
+    无关），前端用它渲染年份多选控件——若从「当前这页论文」里取年份，就会
+    出现「选了 2026 → 结果为空 → 下拉里只剩 2026 → 换不回别的年份」的死循环。
 
     `per_category` 是「每类最多几篇」（默认不传=不限制；前端概览模式传 5）。
     关键语义：**只在没有任何额外限制条件生效时才限量**——此时 SQL 用窗口函数按

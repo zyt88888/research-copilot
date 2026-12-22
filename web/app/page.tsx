@@ -32,7 +32,10 @@ export default function LibraryPage() {
   // 关键词/年份/状态/译文/扫描件才解除）
   const [q, setQ] = useState<string>("");          // 标题/作者关键词
   const [qInput, setQInput] = useState<string>(""); // 输入框即时值，回车/点搜索才提交
-  const [year, setYear] = useState<number | null>(null);
+  const [years, setYears] = useState<number[]>([]);          // 年份多选：可同时选几年
+  // 全库 distinct 年份（后端 available_years 给），不随当前筛选变化——
+  // 否则「选了 2026 → 结果为空 → 下拉只剩 2026 → 换不回别的年份」会锁死。
+  const [availableYears, setAvailableYears] = useState<number[]>([]);
   const [paperStatus, setPaperStatus] = useState<string>("");
   const [hasTranslation, setHasTranslation] = useState<boolean | null>(null);
   const [isScanned, setIsScanned] = useState<boolean | null>(null);
@@ -41,6 +44,8 @@ export default function LibraryPage() {
   const [summaries, setSummaries] = useState<Record<string, Paper>>({});
   const [loadingMore, setLoadingMore] = useState(false);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  // 筛选条（sticky 固定在视口顶）：筛选后据此把视口拉回筛选条下方
+  const filterBarRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -150,17 +155,33 @@ export default function LibraryPage() {
   // 分类（一级学科、二级方向）只是「在哪一类里看」的浏览维度，不解除上限：
   // 选中「自然语言处理」也仍是概览（该类最多 5 篇），不会把整类铺开。
   // 只有关键词/年份/状态/译文/扫描件这类限制条件才展开全部。
-  const isBare = !q.trim() && !year && !paperStatus
+  const isBare = !q.trim() && !years.length && !paperStatus
     && hasTranslation === null && isScanned === null;
   const filters = {
-    category, subcategory, q, year, status: paperStatus,
+    category, subcategory, q, year: years, status: paperStatus,
     hasTranslation, isScanned,
     perCategory: (isBare ? 5 : null) as number | null,
   };
 
+  // 筛选后保持在原地，不要弹回页面顶部。
+  // 内容变短时浏览器会把滚动位置截断（看起来就是「跳回最开始的位置」），
+  // 这时把视口拉回筛选条下方，让筛选结果直接出现在眼前。
+  function restoreScroll(before: number) {
+    requestAnimationFrame(() => {
+      const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      if (before <= maxY) { window.scrollTo(0, before); return; }
+      const bar = filterBarRef.current;
+      // 吸顶时 rect.top 是视口坐标，加上 scrollY 得到「筛选条当前所在」的
+      // 文档坐标；用它把视口留在筛选条处，结果就在它正下方。
+      const top = bar ? Math.max(0, bar.getBoundingClientRect().top + window.scrollY - 8) : 0;
+      window.scrollTo(0, Math.min(top, maxY));
+    });
+  }
+
   async function refresh(silent = false) {
     if (!silent) setLoading(true);
     setLoadErr(null);
+    const before = typeof window === "undefined" ? 0 : window.scrollY;
     try {
       const page = await listPapers({ ...filters, limit: 30 });
       setPapers(page.papers);
@@ -168,6 +189,9 @@ export default function LibraryPage() {
       setTotalAll(page.total_all);
       setPerCategory(page.per_category);
       setCursor(page.next_cursor);
+      // 年份选项来自全库（后端 available_years），不随当前筛选变化
+      if (page.available_years.length) setAvailableYears(page.available_years);
+      if (!silent) restoreScroll(before);
     } catch (e) {
       setLoadErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -177,8 +201,10 @@ export default function LibraryPage() {
 
   // 换分类或任一筛选条件就重新取第一页。过滤全在服务端（数据库层）做：
   // 前端只加载第一页，纯前端筛选会在 200 篇时漏掉未加载的论文。
+  // years 是数组，用 join 后的字符串做依赖，避免每次渲染都触发。
+  const yearKey = years.join(",");
   useEffect(() => {    refresh();    setExpanded(null);  },
-    [category, subcategory, q, year, paperStatus, hasTranslation, isScanned]);
+    [category, subcategory, q, yearKey, paperStatus, hasTranslation, isScanned]);
 
   // 缓存清理完成后的连带效应：封面 URL 变了要丢缓存，译文没了「双语」徽标要消失。
   async function onCacheCleared(kind: CacheKind) {
@@ -208,11 +234,11 @@ export default function LibraryPage() {
   // 一键清空所有筛选，回到「每类最多 5 篇」的概览
   function clearFilters() {
     setQInput(""); setQ(""); setCategory("all"); setSubcategory("");
-    setYear(null); setPaperStatus(""); setHasTranslation(null); setIsScanned(null);
+    setYears([]); setPaperStatus(""); setHasTranslation(null); setIsScanned(null);
   }
   // 「清除筛选」按钮的可见性：任何条件（分类/关键词/年份…）都算已筛选，
   // 与「是否解除每类 5 篇上限」无关——分类切换不解除上限，但仍可一键清空。
-  const hasFilter = !!(q.trim() || category !== "all" || subcategory || year
+  const hasFilter = !!(q.trim() || category !== "all" || subcategory || years.length
     || paperStatus || hasTranslation !== null || isScanned !== null);
 
   // 滚动到底部前 300px 自动续页（IntersectionObserver，不引入虚拟列表库）
@@ -832,20 +858,30 @@ export default function LibraryPage() {
           {/* 库内筛选条：默认每类最多 5 篇概览；切换一级/二级分类仍是概览，
               加关键词/年份/状态/译文/扫描件才看该条件下的全部。
               所有条件都下推到数据库层（API 参数），不在前端已加载数据里筛。 */}
-          <div className="lib-filter" style={{ marginTop: 10 }}>
+          <div className="lib-filter" ref={filterBarRef} style={{ marginTop: 10 }}>
             <form className="lib-search" onSubmit={(e) => { e.preventDefault(); setQ(qInput); }}>
               <input type="search" value={qInput}
                 onChange={(e) => setQInput(e.target.value)}
                 placeholder="搜标题 / 作者，回车筛选" aria-label="库内搜索标题或作者" />
               <button className="btn ghost" type="submit">搜索</button>
             </form>
-            <select value={year ?? ""} aria-label="按年份筛选"
-              onChange={(e) => setYear(e.target.value ? Number(e.target.value) : null)}>
-              <option value="">全部年份</option>
-              {Array.from(new Set(papers.map(p => p.year).filter(Boolean) as number[]))
-                .sort((a, b) => b - a)
-                .map(y => <option key={y} value={y}>{y}</option>)}
-            </select>
+            {/* 年份多选：选项来自全库 distinct 年份（后端 available_years），
+                不从当前列表里取——那会让人一筛空就再也换不回别的年份。 */}
+            <div className="lib-years" role="group" aria-label="按年份筛选，可多选">
+              <span className="lib-years-label">年份</span>
+              {availableYears.map(y => (
+                <button key={y} type="button"
+                  className={`year-chip${years.includes(y) ? " on" : ""}`}
+                  aria-pressed={years.includes(y)}
+                  onClick={() => setYears(prev =>
+                    prev.includes(y) ? prev.filter(x => x !== y) : [...prev, y].sort((a, b) => b - a))}>
+                  {y}
+                </button>
+              ))}
+              {years.length > 0 && (
+                <button className="btn ghost" type="button" onClick={() => setYears([])}>不限年份</button>
+              )}
+            </div>
             <select value={paperStatus} aria-label="按状态筛选"
               onChange={(e) => setPaperStatus(e.target.value)}>
               <option value="">全部状态</option>

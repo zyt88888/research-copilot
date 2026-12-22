@@ -104,6 +104,45 @@ def test_subcategory_keeps_the_cap(libdb):
     assert all(p["subcategory"] == "nlp" for p in by_sub["papers"])
 
 
+def test_year_multi_select(libdb):
+    """年份支持多选：2022,2021 → p.year IN (...)；非法值被丢弃。"""
+    _add("y22a", "cs", year=2022)
+    _add("y22b", "cs", year=2022)
+    _add("y21a", "cs", year=2021)
+    _add("y20a", "cs", year=2020)
+
+    one = store.list_papers_page(UID, per_category=9, year=2022)
+    assert one["total"] == 2
+    assert {p["year"] for p in one["papers"]} == {2022}
+
+    two = store.list_papers_page(UID, per_category=9, year="2022,2021")
+    assert two["total"] == 3
+    assert {p["year"] for p in two["papers"]} == {2021, 2022}
+
+    # 顺序不同、含重复 → 同一结果（缓存桶键也要归一化）
+    three = store.list_papers_page(UID, per_category=9, year="2021,2022,2021")
+    assert three["total"] == 3
+
+    # 非法值被丢弃：不能把整条查询变成空集，也不能被当成"已筛选"
+    bad = store.list_papers_page(UID, per_category=9, year="abc")
+    assert bad["total"] == 4 and bad["per_category"] == 9
+
+
+def test_available_years_ignores_current_filter(libdb):
+    """available_years 是全库年份，不被当前筛选掏空。"""
+    _add("a", "cs", year=2022)
+    _add("b", "cs", year=2019)
+    _add("c", "math", year=2021)
+
+    r = store.list_papers_page(UID, per_category=5)
+    assert r["available_years"] == [2022, 2021, 2019]
+
+    # 选了 2022 之后，可选年份仍是全库的 —— 否则下拉会被自己筛空
+    r2 = store.list_papers_page(UID, per_category=5, year=2022)
+    assert r2["available_years"] == [2022, 2021, 2019]
+    assert r2["total"] == 1
+
+
 def test_status_and_scanned_filters(libdb):
     _add("a", "cs", status="ready", scanned=0)
     _add("b", "cs", status="failed", scanned=1)
