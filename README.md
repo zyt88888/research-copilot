@@ -255,6 +255,7 @@ Docker 运行时，`docker-compose.yml` 会把 `DATA_DIR=/app/data`、`DB_PATH=/
 | DELETE | `/api/auth/identities/{provider}` | 解绑；没有密码且只剩这一条时返回 **409**（解绑即锁死账号），未知或未绑定 404 |
 | PATCH | `/api/auth/password` | 有密码时校验 `old_password` 后修改；无密码（扫码建号/哨兵哈希）时按「设置」处理，返回 `was_set` |
 | GET | `/api/papers?q=&category=&subcategory=&year=&status=&has_translation=&is_scanned=&per_category=&cursor=&limit=` | 文库列表：只回 10 个瘦字段（id/title/category/subcategory/year/num_pages/status/created_at/is_scanned/has_translation）。**数据库层**完成分页 / 学科方向两级过滤 / 关键词 / 年份 / 状态 / 译文 / 扫描件筛选；`per_category=5` 时概览模式用窗口函数按一级学科每类最多 5 篇（切换一级学科或二级方向仍是概览、类内也只 5 篇），加任一额外限制条件（关键词/年份/状态/译文/扫描件）即自动解除上限看全部；`year` 支持多选（`year=2022,2021` → `p.year IN (...)`），响应里的 `available_years` 是全库 distinct 年份（不随筛选变化），供前端渲染年份多选控件；返回 `total/total_all/per_category/next_cursor`，limit 默认 30、上限 100 |
+
 | GET | `/api/papers/categories` | 分类字典树（12 个一级学科，每个带 0–8 个二级方向），前端筛选条按它渲染 |
 | GET | `/api/papers/stats` | 单条聚合 SQL 统计 papers / chunks / refs / translations / vectors / ready_papers / ocr_chunks |
 | GET | `/api/papers/{id}` | 论文详情；主键索引命中，只取必要列 |
@@ -640,6 +641,18 @@ powershell -ExecutionPolicy Bypass -File scripts/uitest.ps1
 
 浏览器侧 `web/tests/library.spec.ts` 锁住四条可测量行为：首屏列表响应 <30KB 且零封面请求、
 展开才出现 1 个封面 + 1 个 summary 请求、accordion 同时只开一行、375px 展开后无横向溢出。
+
+### 文库筛选交互（v1.6 → v1.11，全部在数据库层）
+
+| 交互 | 实现 | 为什么这么设计 |
+| --- | --- | --- |
+| **每类最多 5 篇** | 概览模式用 `ROW_NUMBER() OVER (PARTITION BY category)` 在 SQL 里给每个一级学科内部编号，外层 `WHERE rn <= 5` | 截断在数据库完成，不是前端切片；文库再大，首屏也只传一页 |
+| **切换学科/方向不解除上限** | 一级学科、二级方向都只是「在哪一类里看」的浏览维度 | 选中「计算机科学」仍是该类概览（5 篇），不会把整类一次铺开 |
+| **加限制条件才看全部** | 关键词 / 年份 / 状态 / 译文 / 扫描件任一生效即解除上限，返回**该条件命中的全部** | `total_all` 与返回集同在一个 `WHERE` 下计数，不会混入无关论文 |
+| **年份多选** | `year=2022,2021` → `p.year IN (?,?)`；非法值丢弃 | 一次查询命中多年份，顺序无关，缓存桶键按归一化后的逗号串算 |
+| **年份选项来自全库** | 响应里的 `available_years` = 该用户全库 distinct 年份，与当前筛选无关 | 若从「当前这页论文」取年份，一筛空下拉就只剩空选项，用户再也换不回别的年份 |
+| **不跳屏** | 改筛选时**不换骨架屏**（保留旧列表 + 一行「筛选中…」），列表区 `min-height` 兜底，筛选条 `sticky` 固定视口顶部，改条件后视口留在筛选条下方 | 骨架屏整块替换列表会让内容高度突变，视觉上就是一次跳屏 |
+| **默认落点** | 一级学科条不提供「全部」，进文库默认显示「计算机科学」 | 「全部」会让首屏变成跨学科散列表，看不清文库里到底有什么 |
 
 ## 6.11 阶段 B：用户体系与数据隔离
 

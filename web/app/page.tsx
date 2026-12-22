@@ -25,7 +25,9 @@ export default function LibraryPage() {
   const [totalAll, setTotalAll] = useState(0);
   const [perCategory, setPerCategory] = useState<number | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
-  const [category, setCategory] = useState<string>("all");
+  // 默认落在「计算机科学」：一级学科条不再提供「全部」，
+  // 进来先看文库里最实的一个学科，而不是一份跨学科散列表。
+  const [category, setCategory] = useState<string>("cs");
   // 二级方向：只在一级学科选中且该学科有方向时才有意义
   const [subcategory, setSubcategory] = useState<string>("");
   // 库内筛选（默认每类最多 5 篇做概览；分类切换不解除上限，
@@ -36,6 +38,7 @@ export default function LibraryPage() {
   // 全库 distinct 年份（后端 available_years 给），不随当前筛选变化——
   // 否则「选了 2026 → 结果为空 → 下拉只剩 2026 → 换不回别的年份」会锁死。
   const [availableYears, setAvailableYears] = useState<number[]>([]);
+  const [yearsOpen, setYearsOpen] = useState(false);          // 年份多选面板默认收起
   const [paperStatus, setPaperStatus] = useState<string>("");
   const [hasTranslation, setHasTranslation] = useState<boolean | null>(null);
   const [isScanned, setIsScanned] = useState<boolean | null>(null);
@@ -47,6 +50,9 @@ export default function LibraryPage() {
   // 筛选条（sticky 固定在视口顶）：筛选后据此把视口拉回筛选条下方
   const filterBarRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
+  // 筛选中（保留旧列表、不换骨架屏）：只做一个轻量提示，避免整块内容替换
+  const [refreshing, setRefreshing] = useState(false);
+  const firstLoadRef = useRef(true);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [batchMsg, setBatchMsg] = useState<string | null>(null);
@@ -179,7 +185,12 @@ export default function LibraryPage() {
   }
 
   async function refresh(silent = false) {
-    if (!silent) setLoading(true);
+    // 只有「首次加载」才用骨架屏；改筛选条件时保留旧列表、只加一个轻量
+    // 「筛选中」提示——骨架屏会把列表整块换掉，内容高度突变，视觉上就是
+    // 一次跳屏（用户反馈的「刷新跳屏」根因就在这里）。
+    const firstLoad = !silent && firstLoadRef.current;
+    if (firstLoad) setLoading(true);
+    else if (!silent) setRefreshing(true);
     setLoadErr(null);
     const before = typeof window === "undefined" ? 0 : window.scrollY;
     try {
@@ -195,7 +206,8 @@ export default function LibraryPage() {
     } catch (e) {
       setLoadErr(e instanceof Error ? e.message : String(e));
     } finally {
-      if (!silent) setLoading(false);
+      if (firstLoad) { setLoading(false); firstLoadRef.current = false; }
+      else if (!silent) setRefreshing(false);
     }
   }
 
@@ -233,12 +245,12 @@ export default function LibraryPage() {
 
   // 一键清空所有筛选，回到「每类最多 5 篇」的概览
   function clearFilters() {
-    setQInput(""); setQ(""); setCategory("all"); setSubcategory("");
+    setQInput(""); setQ(""); setCategory("cs"); setSubcategory("");
     setYears([]); setPaperStatus(""); setHasTranslation(null); setIsScanned(null);
   }
-  // 「清除筛选」按钮的可见性：任何条件（分类/关键词/年份…）都算已筛选，
-  // 与「是否解除每类 5 篇上限」无关——分类切换不解除上限，但仍可一键清空。
-  const hasFilter = !!(q.trim() || category !== "all" || subcategory || years.length
+  // 「清除筛选」按钮的可见性：只看真正的限制条件。一级学科是浏览维度
+  //（默认就落在计算机），切换学科不算「筛选」，也不该触发清空。
+  const hasFilter = !!(q.trim() || years.length
     || paperStatus || hasTranslation !== null || isScanned !== null);
 
   // 滚动到底部前 300px 自动续页（IntersectionObserver，不引入虚拟列表库）
@@ -865,23 +877,32 @@ export default function LibraryPage() {
                 placeholder="搜标题 / 作者，回车筛选" aria-label="库内搜索标题或作者" />
               <button className="btn ghost" type="submit">搜索</button>
             </form>
-            {/* 年份多选：选项来自全库 distinct 年份（后端 available_years），
-                不从当前列表里取——那会让人一筛空就再也换不回别的年份。 */}
-            <div className="lib-years" role="group" aria-label="按年份筛选，可多选">
-              <span className="lib-years-label">年份</span>
-              {availableYears.map(y => (
-                <button key={y} type="button"
-                  className={`year-chip${years.includes(y) ? " on" : ""}`}
-                  aria-pressed={years.includes(y)}
-                  onClick={() => setYears(prev =>
-                    prev.includes(y) ? prev.filter(x => x !== y) : [...prev, y].sort((a, b) => b - a))}>
-                  {y}
-                </button>
-              ))}
-              {years.length > 0 && (
-                <button className="btn ghost" type="button" onClick={() => setYears([])}>不限年份</button>
-              )}
-            </div>
+            {/* 年份多选：默认收起（9 个年份平铺占掉一整行太吵），
+                收起时按钮上直接显示已选年份，随时知道自己选了什么。
+                选项来自全库 distinct 年份（后端 available_years），不从当前
+                列表里取——那会让人一筛空就再也换不回别的年份。 */}
+            <button type="button"
+              className={`btn ghost lib-years-toggle${years.length ? " picked" : ""}`}
+              aria-expanded={yearsOpen} onClick={() => setYearsOpen(v => !v)}>
+              年份{years.length > 0
+                && `（${years.slice(0, 2).join("、")}${years.length > 2 ? "…" : ""}）`} ▾
+            </button>
+            {yearsOpen && (
+              <div className="lib-years-panel" role="group" aria-label="按年份筛选，可多选">
+                {availableYears.map(y => (
+                  <button key={y} type="button"
+                    className={`year-chip${years.includes(y) ? " on" : ""}`}
+                    aria-pressed={years.includes(y)}
+                    onClick={() => setYears(prev =>
+                      prev.includes(y) ? prev.filter(x => x !== y) : [...prev, y].sort((a, b) => b - a))}>
+                    {y}
+                  </button>
+                ))}
+                {years.length > 0 && (
+                  <button className="btn ghost" type="button" onClick={() => setYears([])}>清空年份</button>
+                )}
+              </div>
+            )}
             <select value={paperStatus} aria-label="按状态筛选"
               onChange={(e) => setPaperStatus(e.target.value)}>
               <option value="">全部状态</option>
@@ -907,6 +928,7 @@ export default function LibraryPage() {
             {hasFilter && (
               <button className="btn ghost" type="button" onClick={clearFilters}>清除筛选</button>
             )}
+            {refreshing && <span className="lib-busy" role="status">筛选中…</span>}
           </div>
           {perCategory !== null && (
             <div className="lib-overview-hint" style={{ marginTop: 8 }}>
@@ -997,13 +1019,14 @@ export default function LibraryPage() {
               );
             })}
             {papers.length === 0 && (
-              <Empty icon="📚" title={category === "all" ? "文库还是空的" : "该分类下还没有论文"}
-                desc={category === "all"
+              <Empty icon="📚"
+                title={totalAll === 0 ? "文库还是空的" : "该条件下没有论文"}
+                desc={totalAll === 0
                   ? "上传第一篇 PDF，系统会自动完成版式解析、参考文献抽取、语义去重与自动分类。"
-                  : "换个分类看看，或用「全部」查看整库。"}
-                action={category === "all"
+                  : "换个学科或方向看看，或放宽年份等筛选条件。"}
+                action={totalAll === 0
                   ? <button className="btn ghost" onClick={() => inputRef.current?.click()}>上传第一篇 PDF</button>
-                  : <button className="btn ghost" onClick={() => setCategory("all")}>查看全部</button>} />
+                  : <button className="btn ghost" onClick={clearFilters}>清除筛选</button>} />
             )}
           </div>
 

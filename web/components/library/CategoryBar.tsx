@@ -22,11 +22,8 @@ export default function CategoryBar({ category, subcategory, onSelect }: {
   return (
     <>
       <div className="cat-bar" role="tablist" aria-label="按学科筛选">
-        <button role="tab" aria-selected={category === "all"}
-          className={`cat-tab${category === "all" ? " active" : ""}`}
-          onClick={() => onSelect("all", "")}>
-          全部
-        </button>
+        {/* 一级学科不提供「全部」：文库默认落在计算机（页面初始 category=cs），
+            「全部」会让首屏变成一份跨学科的散列表，反而看不清文库里有什么。 */}
         {DISCIPLINES.map(d => (
           <button key={d.key} role="tab" aria-selected={category === d.key}
             className={`cat-tab${category === d.key ? " active" : ""}`}

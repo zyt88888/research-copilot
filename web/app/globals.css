@@ -966,17 +966,39 @@ img { border-radius: var(--r-sm); }
   padding: 8px 0;
   box-shadow: 0 6px 10px -8px rgba(40, 37, 34, 0.18);
 }
-/* 年份多选：胶囊标签，点选/取消即生效，可同时选几年 */
-.lib-years {
+/* 年份多选：默认收起（点「年份」展开面板），胶囊标签可同时选几年 */
+.lib-years-toggle.picked {
+  border-color: var(--brand);
+  color: var(--brand-dark);
+  background: rgba(232, 144, 118, 0.12);
+}
+.lib-years-panel {
+  flex: 1 0 100%;
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  padding: 7px 0 1px;
+  border-top: 1px dashed var(--line);
 }
-.lib-years-label {
+/* 筛选中的轻量提示：列表整块替换成骨架屏会造成跳屏，这里只换一行小字 */
+.lib-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--ink-3);
   font-size: 12px;
 }
+.lib-busy::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--brand);
+  border-top-color: transparent;
+  animation: lib-spin .7s linear infinite;
+}
+@keyframes lib-spin { to { transform: rotate(360deg); } }
 .year-chip {
   min-height: 30px;
   padding: 3px 12px;
@@ -1074,6 +1096,9 @@ img { border-radius: var(--r-sm); }
   border-radius: var(--r-md, 12px);
   background: var(--card);
   overflow: hidden;
+  /* 筛到少量结果时页面不塌缩：否则滚动位置被浏览器截断，
+     筛选条会从吸顶状态「落回」原位，看起来就是一次跳屏 */
+  min-height: 46vh;
 }
 .paper-row + .paper-row { border-top: 1px solid var(--line-soft); }
 .paper-row[data-open="true"] { background: #fcfdff; }
