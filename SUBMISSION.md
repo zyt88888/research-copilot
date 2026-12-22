@@ -18,7 +18,7 @@
 
 ## 二、需你确认/补充的项
 
-1. **仓库内容同步**：✅ 已推送完成 —— 远端 `https://github.com/zyt88888/research-copilot` 已是最新版（49 次提交、完整测试、个人赛实名；演示视频待重新录制后替换），远端 HEAD 与本地一致。
+1. **仓库内容同步**：✅ 已推送完成 —— 远端 `https://github.com/zyt88888/research-copilot` 已是最新版（54 次提交、完整历史、完整测试、个人赛实名；演示视频待重新录制后替换），远端 HEAD `5f9169e` 与本地一致。
 
 2. **在线演示**：✅ 已重新发布 —— https://research-copilot-demo-35667.app.workbuddy.host/?sharecode=KDLPLBD2OB （公网访问；浏览器实测登录页正常渲染、`/api/health` 返回 `ok:true`）。体验账号 `15182200051` / `kyxzs12345678`（登录实测 200，23 篇论文演示库已铺入）。旧链接 `research-copilot-demo.app.workbuddy.host` 已失效，请改用新链接。
 
@@ -61,23 +61,15 @@ DATA_DIR=../data/demo DB_PATH=../data/demo/app.db \
 
 ---
 
-## 六、仓库推送（需你本人执行，1 分钟）
+## 六、仓库推送（✅ 已完成）
 
-仓库 `https://github.com/zyt88888/research-copilot` 已存在且为 Public，但远端仍是 11 月旧版。本地最新版（48 次提交 + 完整测试 + 个人赛实名；演示视频待重新录制后替换）已整理成一个干净仓库，路径：
+仓库 `https://github.com/zyt88888/research-copilot` 为 Public，**已推送完成**：远端 HEAD = `5f9169e`（v1.8），与本地完全一致，共 **54 次提交**，完整历史（从最初的目录结构重构、阶段 A/B/C 演进到竞赛提交版 v1.1～v1.8）全部保留，未做任何历史压缩或强推覆盖。
 
-```
-D:/WorkBuddy1/2026-12-21-18-57-08/research-copilot
-```
+推送时遇到并已解决的网络问题（供后续维护参考）：
 
-在此目录打开终端，执行（Git 会弹窗让你登录 GitHub，登录后自动推送）：
+- 现象：Windows 默认的 `schannel` TLS 后端在本机网络下被中断，报 `Recv failure: Connection was reset` / `server closed abruptly (missing close_notify)`。
+- 原因：TLS 后端与中间网络设备的兼容问题，非账号/凭据问题。
+- 解法：改用 OpenSSL 后端即可连通，无需代理 —— `git -c http.sslBackend=openssl push -u origin master --force`。仓库根目录旁的 `push-to-github.bat` 已内置该参数、连通性预检与 3 次自动重试。
+- 若你的网络需要代理：先开代理，再执行 `git config --global http.proxy http://127.0.0.1:7890`（端口按你的代理软件实际监听端口替换）。
 
-```bash
-cd "D:/WorkBuddy1/2026-12-21-18-57-08/research-copilot"
-git remote add origin https://github.com/zyt88888/research-copilot.git
-git branch -M master
-git push -u origin master --force
-```
-
-> `--force` 是因为远端是旧版且历史分叉；推送后远端即与本地完全一致（48 次提交、测试齐全；演示视频待重新录制后替换）。
-> 若你更习惯 Gitee 或其他仓库名，把上面 URL 换掉即可。
-> 推送完成后告诉我，我会用连接器核对远端文件与 README 显示是否正常。
+> 演示视频待重新录制后替换，其余交付物均已同步到远端。
