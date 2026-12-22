@@ -1,12 +1,12 @@
 "use client";
 /**
- * 首次使用高亮引导：8 步，支持上一步 / 下一步 / 取消。
- * 只在文库首页首次访问时出现，完成后写入 localStorage，不再打扰。
+ * 功能导览：8 步高亮引导，支持上一步 / 下一步 / 取消。
+ *
+ * 原来进文库首页 900ms 后自动弹出（localStorage 标记只弹一次）。评测时
+ * 这层遮罩正好盖住第一屏的文库列表——首屏该先让人看见东西，别急着教。
+ * 现在改成顶栏「功能导览」按钮手动唤起，随时可重复播放。
  */
 import { useCallback, useEffect, useState } from "react";
-import { usePathname } from "next/navigation";
-
-const KEY = "research-copilot-tour-v2";
 
 const STEPS = [
   { sel: '[data-tour="nav"]', title: "① 认识工作区",
@@ -30,21 +30,17 @@ const STEPS = [
 type Rect = { left: number; top: number; width: number; height: number };
 
 export default function FeatureTour() {
-  const pathname = usePathname();
   const [step, setStep] = useState<number | null>(null);
   const [rect, setRect] = useState<Rect | null>(null);
 
+  // 只由顶栏「功能导览」按钮触发（事件名与 TourNavButton 一致）
   useEffect(() => {
-    if (pathname !== "/") return;
-    let done = false;
-    try { done = localStorage.getItem(KEY) === "1"; } catch { /* 隐私模式 */ }
-    if (done) return;
-    const t = window.setTimeout(() => setStep(0), 900);
-    return () => window.clearTimeout(t);
-  }, [pathname]);
+    const open = () => { setRect(null); setStep(0); };
+    window.addEventListener("open-feature-tour", open);
+    return () => window.removeEventListener("open-feature-tour", open);
+  }, []);
 
   const finish = useCallback(() => {
-    try { localStorage.setItem(KEY, "1"); } catch { /* 忽略 */ }
     setStep(null);
   }, []);
 

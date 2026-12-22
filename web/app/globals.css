@@ -124,7 +124,8 @@ h1, h2, h3, h4 { letter-spacing: -0.01em; }
 .nav a:hover { color: var(--ink); }
 .nav a[aria-current="page"] { background: transparent; color: var(--brand); box-shadow: none; }
 .nav a.nav-icon-link,
-.nav button[data-help-nav] {
+.nav button[data-help-nav],
+.nav button[data-tour-nav] {
   display: inline-flex; align-items: center; gap: 6px;
   font-size: 12.5px; font-weight: 600; letter-spacing: 0;
   background: transparent; border: none; border-radius: 9px;
@@ -132,12 +133,15 @@ h1, h2, h3, h4 { letter-spacing: -0.01em; }
   white-space: nowrap;
   transition: color .2s var(--ease);
 }
-.nav button[data-help-nav] { color: var(--ink-2); }
-.nav button[data-help-nav]:hover { color: var(--ink); }
+.nav button[data-help-nav],
+.nav button[data-tour-nav] { color: var(--ink-2); }
+.nav button[data-help-nav]:hover,
+.nav button[data-tour-nav]:hover { color: var(--ink); }
 
 /* 异形底座：每个模块一种圆角，形成波普几何节奏 */
 .nav a.nav-icon-link .ic,
-.nav button[data-help-nav] .ic {
+.nav button[data-help-nav] .ic,
+.nav button[data-tour-nav] .ic {
   width: 24px; height: 24px; flex: none;
   display: grid; place-items: center;
   border-radius: 7px;
@@ -146,7 +150,8 @@ h1, h2, h3, h4 { letter-spacing: -0.01em; }
   transition: all .2s var(--ease);
 }
 .nav a.nav-icon-link .ic svg,
-.nav button[data-help-nav] .ic svg { width: 15px; height: 15px; display: block; }
+.nav button[data-help-nav] .ic svg,
+.nav button[data-tour-nav] .ic svg { width: 15px; height: 15px; display: block; }
 .nav a.nav-icon-link:nth-child(1) .ic { border-radius: 50%; }
 .nav a.nav-icon-link:nth-child(2) .ic { border-radius: 7px 13px 7px 13px; }
 .nav a.nav-icon-link:nth-child(3) .ic { border-radius: 50% 50% 6px 50%; }
@@ -154,14 +159,16 @@ h1, h2, h3, h4 { letter-spacing: -0.01em; }
 .nav a.nav-icon-link:nth-child(5) .ic { border-radius: 4px 11px 4px 11px; }
 .nav a.nav-icon-link:nth-child(6) .ic { border-radius: 50% 7px 50% 7px; }
 .nav a.nav-icon-link:nth-child(7) .ic { border-radius: 8px; }
-.nav button[data-help-nav] .ic { border-radius: 50%; }
+.nav button[data-help-nav] .ic,
+.nav button[data-tour-nav] .ic { border-radius: 50%; }
 /* 选中：底座填实主色，图标反白 */
 .nav a.nav-icon-link[aria-current="page"] { color: var(--brand); }
 .nav a.nav-icon-link[aria-current="page"] .ic {
   background: var(--brand); border-color: var(--brand); color: #fff;
   border-radius: 8px;
 }
-.nav button[data-help-nav]:hover .ic { background: var(--brand); border-color: var(--brand); color: #fff; }
+.nav button[data-help-nav]:hover .ic,
+.nav button[data-tour-nav]:hover .ic { background: var(--brand); border-color: var(--brand); color: #fff; }
 
 /* ========== 通用表单控件（设置页等） ========== */
 /* 内联样式写不出 :focus / :hover，才会出现「点进输入框看不出焦点在哪」。 */

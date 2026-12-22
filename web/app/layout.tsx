@@ -5,6 +5,7 @@ import UserMenu from "../components/UserMenu";
 import OnboardGuard from "../components/OnboardGuard";
 import FeatureTour from "../components/FeatureTour";
 import HelpNavButton from "../components/HelpNavButton";
+import TourNavButton from "../components/TourNavButton";
 import HelpFloat from "../components/HelpFloat";
 import {
   LibraryIcon, RadarIcon, ChatIcon, GraphIcon, CompareIcon,
@@ -45,6 +46,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               </Link>
             ))}
             <HelpNavButton />
+            <TourNavButton />
           </nav>
           <div id="health" className="health">…</div>
           <UserMenu />

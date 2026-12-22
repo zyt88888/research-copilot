@@ -118,6 +118,21 @@ fs.mkdirSync(OUT, { recursive: true });
   report.chipsVisibleAfterCollapse = chipsVisibleCollapsed;
   await page.screenshot({ path: out("05-collapsed.png"), fullPage: false });
 
+  // ---- 6. 功能导览：不自动弹，顶栏按钮才唤起 ----
+  await page.waitForTimeout(1800);
+  const autoTour = await page.$$eval('[role="dialog"][aria-label="新功能介绍"]',
+    (els) => els.length);
+  report.tourAutoShown = autoTour;
+  await page.click("button[data-tour-nav]");
+  await page.waitForTimeout(700);
+  report.tourAfterButton = await page.$$eval('[role="dialog"][aria-label="新功能介绍"]',
+    (els) => els.length);
+  await page.screenshot({ path: out("06-feature-tour.png"), fullPage: false });
+  await page.click('[role="dialog"][aria-label="新功能介绍"] button:has-text("取消")');
+  await page.waitForTimeout(400);
+  report.tourAfterClose = await page.$$eval('[role="dialog"][aria-label="新功能介绍"]',
+    (els) => els.length);
+
   report.pageErrors = errors;
   console.log(JSON.stringify(report, null, 2));
   await browser.close();
