@@ -11,8 +11,8 @@
 const { chromium } = require("@playwright/test");
 const fs = require("node:fs");
 
-const BASE = "https://research-copilot-demo-35667.app.workbuddy.host";
-const SHARE = "KDLPLBD2OB";
+const BASE = process.env.VERIFY_BASE || "https://research-copilot-demo-35667.app.workbuddy.host";
+const SHARE = process.env.VERIFY_SHARE || "KDLPLBD2OB";
 const OUT = "D:/WorkBuddy1/2026-12-21-18-57-08/verify";
 const ACCOUNT = "15182200051";
 const PASSWORD = "kyxzs12345678";
@@ -35,7 +35,10 @@ fs.mkdirSync(OUT, { recursive: true });
   const report = {};
 
   // ---- 1. 登录 ----
-  await page.goto(`${BASE}/login?next=%2F&sharecode=${SHARE}`,
+  const loginUrl = SHARE
+    ? `${BASE}/login?next=%2F&sharecode=${SHARE}`
+    : `${BASE}/login?next=%2F`;
+  await page.goto(loginUrl,
     { waitUntil: "domcontentloaded", timeout: 60000 });
   await page.waitForSelector("#auth-account", { timeout: 30000 });
   await page.fill("#auth-account", ACCOUNT);
@@ -76,9 +79,15 @@ fs.mkdirSync(OUT, { recursive: true });
   // 浮层是绝对定位浮在上层（top 落在按钮下方，而不是把按钮顶下去）
   const popPos = await page.$eval(".lib-years-pop", (el) => {
     const r = el.getBoundingClientRect();
-    return { top: Math.round(r.top), position: getComputedStyle(el).position };
+    return {
+      top: Math.round(r.top), bottom: Math.round(r.bottom),
+      height: Math.round(r.height), viewport: window.innerHeight,
+      position: getComputedStyle(el).position,
+      dropUp: el.classList.contains("drop-up"),
+    };
   });
   report.yearPopover = popPos;
+  report.yearPopoverInViewport = popPos.top >= 0 && popPos.bottom <= popPos.viewport;
   await page.screenshot({ path: out("02-years-panel-open.png"), fullPage: false });
 
   // ---- 4. 改筛选不跳屏 ----

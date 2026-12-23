@@ -39,8 +39,21 @@ export default function LibraryPage() {
   // 否则「选了 2026 → 结果为空 → 下拉只剩 2026 → 换不回别的年份」会锁死。
   const [availableYears, setAvailableYears] = useState<number[]>([]);
   const [yearsOpen, setYearsOpen] = useState(false);          // 年份浮层下拉
+  const [yearsDropUp, setYearsDropUp] = useState(false);      // 下方空间不够就向上弹
   const yearsBtnRef = useRef<HTMLButtonElement | null>(null);
   const yearsPanelRef = useRef<HTMLDivElement | null>(null);
+
+  // 打开前先量一下按钮下方的空间：不够就把浮层翻到上方，
+  // 否则在页面上方点开时浮层会落到视口外、根本看不见（同原生 select）。
+  function toggleYears() {
+    if (yearsOpen) { setYearsOpen(false); return; }
+    const btn = yearsBtnRef.current;
+    if (btn) {
+      const r = btn.getBoundingClientRect();
+      setYearsDropUp(window.innerHeight - r.bottom < 300);
+    }
+    setYearsOpen(true);
+  }
 
   // 年份浮层下拉：点外部或按 Esc 关闭（同原生 select 的行为）
   useEffect(() => {
@@ -904,12 +917,13 @@ export default function LibraryPage() {
               <button ref={yearsBtnRef} type="button"
                 className={`btn ghost lib-years-toggle${years.length ? " picked" : ""}`}
                 aria-expanded={yearsOpen} aria-haspopup="true"
-                onClick={() => setYearsOpen(v => !v)}>
+                onClick={toggleYears}>
                 年份{years.length > 0
                   && `（${years.slice(0, 2).join("、")}${years.length > 2 ? "…" : ""}）`} ▾
               </button>
               {yearsOpen && (
-                <div ref={yearsPanelRef} className="lib-years-pop"
+                <div ref={yearsPanelRef}
+                  className={`lib-years-pop${yearsDropUp ? " drop-up" : ""}`}
                   role="group" aria-label="按年份筛选，可多选">
                   <div className="lib-years-pop-title">按年份筛选（可多选）</div>
                   <div className="lib-years-pop-list">
