@@ -38,7 +38,26 @@ export default function LibraryPage() {
   // 全库 distinct 年份（后端 available_years 给），不随当前筛选变化——
   // 否则「选了 2026 → 结果为空 → 下拉只剩 2026 → 换不回别的年份」会锁死。
   const [availableYears, setAvailableYears] = useState<number[]>([]);
-  const [yearsOpen, setYearsOpen] = useState(false);          // 年份多选面板默认收起
+  const [yearsOpen, setYearsOpen] = useState(false);          // 年份浮层下拉
+  const yearsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const yearsPanelRef = useRef<HTMLDivElement | null>(null);
+
+  // 年份浮层下拉：点外部或按 Esc 关闭（同原生 select 的行为）
+  useEffect(() => {
+    if (!yearsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (yearsPanelRef.current?.contains(t) || yearsBtnRef.current?.contains(t)) return;
+      setYearsOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setYearsOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [yearsOpen]);
   const [paperStatus, setPaperStatus] = useState<string>("");
   const [hasTranslation, setHasTranslation] = useState<boolean | null>(null);
   const [isScanned, setIsScanned] = useState<boolean | null>(null);
@@ -877,32 +896,39 @@ export default function LibraryPage() {
                 placeholder="搜标题 / 作者，回车筛选" aria-label="库内搜索标题或作者" />
               <button className="btn ghost" type="submit">搜索</button>
             </form>
-            {/* 年份多选：默认收起（9 个年份平铺占掉一整行太吵），
-                收起时按钮上直接显示已选年份，随时知道自己选了什么。
+            {/* 年份多选：点开是浮层下拉（同「全部状态」那种原生菜单的观感），
+                不撑开筛选条、不占整行；收起时按钮上直接显示已选年份。
                 选项来自全库 distinct 年份（后端 available_years），不从当前
                 列表里取——那会让人一筛空就再也换不回别的年份。 */}
-            <button type="button"
-              className={`btn ghost lib-years-toggle${years.length ? " picked" : ""}`}
-              aria-expanded={yearsOpen} onClick={() => setYearsOpen(v => !v)}>
-              年份{years.length > 0
-                && `（${years.slice(0, 2).join("、")}${years.length > 2 ? "…" : ""}）`} ▾
-            </button>
-            {yearsOpen && (
-              <div className="lib-years-panel" role="group" aria-label="按年份筛选，可多选">
-                {availableYears.map(y => (
-                  <button key={y} type="button"
-                    className={`year-chip${years.includes(y) ? " on" : ""}`}
-                    aria-pressed={years.includes(y)}
-                    onClick={() => setYears(prev =>
-                      prev.includes(y) ? prev.filter(x => x !== y) : [...prev, y].sort((a, b) => b - a))}>
-                    {y}
-                  </button>
-                ))}
-                {years.length > 0 && (
-                  <button className="btn ghost" type="button" onClick={() => setYears([])}>清空年份</button>
-                )}
-              </div>
-            )}
+            <div className="lib-years-wrap">
+              <button ref={yearsBtnRef} type="button"
+                className={`btn ghost lib-years-toggle${years.length ? " picked" : ""}`}
+                aria-expanded={yearsOpen} aria-haspopup="true"
+                onClick={() => setYearsOpen(v => !v)}>
+                年份{years.length > 0
+                  && `（${years.slice(0, 2).join("、")}${years.length > 2 ? "…" : ""}）`} ▾
+              </button>
+              {yearsOpen && (
+                <div ref={yearsPanelRef} className="lib-years-pop"
+                  role="group" aria-label="按年份筛选，可多选">
+                  <div className="lib-years-pop-title">按年份筛选（可多选）</div>
+                  <div className="lib-years-pop-list">
+                    {availableYears.map(y => (
+                      <button key={y} type="button"
+                        className={`year-chip${years.includes(y) ? " on" : ""}`}
+                        aria-pressed={years.includes(y)}
+                        onClick={() => setYears(prev =>
+                          prev.includes(y) ? prev.filter(x => x !== y) : [...prev, y].sort((a, b) => b - a))}>
+                        {y}
+                      </button>
+                    ))}
+                  </div>
+                  {years.length > 0 && (
+                    <button className="btn ghost" type="button" onClick={() => setYears([])}>清空年份</button>
+                  )}
+                </div>
+              )}
+            </div>
             <select value={paperStatus} aria-label="按状态筛选"
               onChange={(e) => setPaperStatus(e.target.value)}>
               <option value="">全部状态</option>

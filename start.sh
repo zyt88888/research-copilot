@@ -20,7 +20,7 @@ fi
 # ---- 前端一次性构建 ----
 # 平台可能复用沙箱里的旧 .next；固定一个新 distDir，确保这次源码一定被重新构建。
 cd "$ROOT/web"
-export NEXT_DIST_DIR=".next-v40"
+export NEXT_DIST_DIR=".next-v41"
 if [ ! -f "$NEXT_DIST_DIR/BUILD_ID" ]; then
   NEXT_TELEMETRY_DISABLED=1 npx next build
 fi

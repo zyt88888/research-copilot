@@ -59,6 +59,9 @@ fs.mkdirSync(OUT, { recursive: true });
   report.chipsRendered = chipsBefore;
   report.chipsVisibleBeforeOpen = chipsVisibleBefore;
 
+  // 展开前先量一次筛选条高度：浮层展开后它必须不变（不撑开布局 → 不引起跳屏）
+  const barHClosed = await page.$eval(".lib-filter",
+    (el) => Math.round(el.getBoundingClientRect().height));
   await page.click(".lib-years-toggle");
   await page.waitForTimeout(400);
   const chipsVisibleAfter = await page.$$eval(".year-chip",
@@ -66,6 +69,16 @@ fs.mkdirSync(OUT, { recursive: true });
   const toggleText = (await page.textContent(".lib-years-toggle")).trim();
   report.chipsVisibleAfterOpen = chipsVisibleAfter;
   report.toggleLabel = toggleText;
+  const barHOpen = await page.$eval(".lib-filter",
+    (el) => Math.round(el.getBoundingClientRect().height));
+  report.filterBarHeightClosed = barHClosed;
+  report.filterBarHeightOpen = barHOpen;
+  // 浮层是绝对定位浮在上层（top 落在按钮下方，而不是把按钮顶下去）
+  const popPos = await page.$eval(".lib-years-pop", (el) => {
+    const r = el.getBoundingClientRect();
+    return { top: Math.round(r.top), position: getComputedStyle(el).position };
+  });
+  report.yearPopover = popPos;
   await page.screenshot({ path: out("02-years-panel-open.png"), fullPage: false });
 
   // ---- 4. 改筛选不跳屏 ----
@@ -110,9 +123,10 @@ fs.mkdirSync(OUT, { recursive: true });
   report.rowsAfterSecond = rowsAfter2;
   await page.screenshot({ path: out("04-multi-year.png"), fullPage: false });
 
-  // 收起年份面板
-  await page.click(".lib-years-toggle");
-  await page.waitForTimeout(300);
+  // 点外部关闭（点搜索框，同原生 select 的行为）
+  await page.click(".lib-search input");
+  await page.waitForTimeout(400);
+  report.yearPopoverClosedByOutside = await page.$$eval(".lib-years-pop", (els) => els.length);
   const chipsVisibleCollapsed = await page.$$eval(".year-chip",
     (els) => els.filter((e) => e.offsetParent !== null).length);
   report.chipsVisibleAfterCollapse = chipsVisibleCollapsed;
