@@ -10,6 +10,7 @@ import CategoryBar from "../components/library/CategoryBar";
 import PaperCard from "../components/library/PaperCard";
 import MaintenancePanel, { type CacheKind } from "../components/library/MaintenancePanel";
 import { listPapers, statusLabel, type Paper } from "../lib/library";
+import { categoryName } from "../lib/taxonomy";
 import { forgetCovers } from "../lib/covers";
 import { useEffect, useState, useRef } from "react";
 import { Empty, ErrorState, Skeleton } from "../components/State";
@@ -20,6 +21,10 @@ import { Empty, ErrorState, Skeleton } from "../components/State";
 
 export default function LibraryPage() {
   const [papers, setPapers] = useState<Paper[]>([]);
+  // 各一级学科的篇数（全库口径）：分类条上的计数徽标 + 空态引导。
+  // 没有它，用户上传的论文若被归到当前视图之外的分类，列表会是空的，
+  // 用户完全看不出「论文其实在别的分类里」。
+  const [categoryCounts, setCategoryCounts] = useState<Record<string, number>>({});
   // 折叠列表（阶段 A）：一次只拉 30 条，滚到底再续；total 用来显示「已显示 X / 共 Y」
   const [total, setTotal] = useState(0);
   const [totalAll, setTotalAll] = useState(0);
@@ -235,6 +240,8 @@ export default function LibraryPage() {
       setCursor(page.next_cursor);
       // 年份选项来自全库（后端 available_years），不随当前筛选变化
       if (page.available_years.length) setAvailableYears(page.available_years);
+      // 各分类篇数同理：全库口径，不随当前筛选变化
+      setCategoryCounts(page.category_counts || {});
       if (!silent) restoreScroll(before);
     } catch (e) {
       setLoadErr(e instanceof Error ? e.message : String(e));
@@ -276,15 +283,39 @@ export default function LibraryPage() {
     }
   }
 
-  // 一键清空所有筛选，回到「每类最多 5 篇」的概览
+  // 一键清空所有筛选，回到「每类最多 5 篇」的概览。
+  // 分类不回到固定的「计算机」——回到**论文最多的那个分类**才是用户想看的：
+  // 新用户的论文常被分到「其他」或别的学科，硬切到计算机会得到一个空列表，
+  // 看起来像「清空筛选把论文弄丢了」。
   function clearFilters() {
-    setQInput(""); setQ(""); setCategory("cs"); setSubcategory("");
+    setQInput(""); setQ("");
+    const best = Object.keys(categoryCounts)
+      .filter(k => (categoryCounts[k] || 0) > 0)
+      .sort((a, b) => (categoryCounts[b] || 0) - (categoryCounts[a] || 0))[0];
+    setCategory(best || "cs");
+    setSubcategory("");
     setYears([]); setPaperStatus(""); setHasTranslation(null); setIsScanned(null);
   }
   // 「清除筛选」按钮的可见性：只看真正的限制条件。一级学科是浏览维度
   //（默认就落在计算机），切换学科不算「筛选」，也不该触发清空。
   const hasFilter = !!(q.trim() || years.length
     || paperStatus || hasTranslation !== null || isScanned !== null);
+
+  // 当前视图之外的分类各有多少篇：用于空态引导（「你的论文在别的分类里」）。
+  // 排序按篇数降序，第一个就是最该引导用户去看的分类。
+  const otherCatKeys = Object.keys(categoryCounts)
+    .filter(k => k !== category && (categoryCounts[k] || 0) > 0)
+    .sort((a, b) => (categoryCounts[b] || 0) - (categoryCounts[a] || 0));
+  const otherCountTotal = otherCatKeys.reduce((s, k) => s + (categoryCounts[k] || 0), 0);
+  const otherCountLabels = otherCatKeys
+    .map(k => `${categoryName(k)}（${categoryCounts[k]} 篇）`).join("、");
+  // **全库**总篇数：判断「文库是真空的」还是「只是当前分类没有」必须用它。
+  // totalAll 是当前分类内的命中数——切到一个空分类时它就是 0，用它判断会
+  // 得出「文库还是空的」，于是明明有论文却让用户去上传第一篇（死循环）。
+  const libraryTotal = Object.values(categoryCounts)
+    .reduce((s, n) => s + (n || 0), 0);
+  // 当前分类内确实有论文、但被筛掉了（关键词/年份等）→ 属于「筛选无结果」
+  const currentHasPapers = (categoryCounts[category] || 0) > 0;
 
   // 滚动到底部前 300px 自动续页（IntersectionObserver，不引入虚拟列表库）
   useEffect(() => {
@@ -583,6 +614,13 @@ export default function LibraryPage() {
       if (j.status === "ok") {
         setUploadDone(`✓ 已入库：${j.title?.slice(0, 50)}（${j.num_pages} 页，${j.refs_count} 条参考文献）`);
         setUploadNotice({ kind: "ok", text: `✓ 已入库：${j.title?.slice(0, 50)}（${j.num_pages} 页，自动分类：${j.category || "已识别"}）` });
+        // 同步入库同样要切到它所在的分类：默认视图（计算机）里可能看不到它。
+        if (j.category && j.category !== category) {
+          setCategory(j.category);
+          setSubcategory("");
+          setUploadNotice({ kind: "ok",
+            text: `✓ 已入库并归入「${categoryName(j.category)}」，已为你切换到该分类` });
+        }
         await refresh(true);
         return;
       }
@@ -668,7 +706,22 @@ export default function LibraryPage() {
       jobStatusSeen.current[j.job_id] = j.status;
       if (prev === j.status) continue;
       if (j.status === "done") {
-        setUploadNotice({ kind: "ok", text: `✓ ${j.filename || "论文"} 解析完成，已加入文库` });
+        // 上传完成后把视图切到这篇论文实际所在的分类。
+        //
+        // 为什么必须这么做：文库默认视图是「计算机科学」，而论文是按内容
+        // 自动归类的——用户传一篇数学论文会被归到「数学」，默认视图下这篇
+        // 论文**根本不出现**，列表看起来还是空的。界面同时提示「已加入文库」，
+        // 用户只会得出「上传失败/论文丢了」的结论（这正是「别人用不了」的
+        // 真实根因）。切到它所在的分类，等于把「刚传的论文」直接推到眼前。
+        const cat = (j.result as any)?.category;
+        if (cat && cat !== category) {
+          setCategory(cat);
+          setSubcategory("");
+          setUploadNotice({ kind: "ok",
+            text: `✓ ${j.filename || "论文"} 已加入文库（归入「${categoryName(cat)}」），已为你切换到该分类` });
+        } else {
+          setUploadNotice({ kind: "ok", text: `✓ ${j.filename || "论文"} 解析完成，已加入文库` });
+        }
       } else if (j.status === "failed") {
         setUploadNotice({ kind: "err",
           text: `✗ ${j.filename || "论文"} 解析失败：${j.message || j.error_code || "未知错误"}` });
@@ -973,6 +1026,7 @@ export default function LibraryPage() {
         ) : (
         <>
           <CategoryBar category={category} subcategory={subcategory}
+            counts={categoryCounts}
             onSelect={(nextCat, nextSub) => {
               setCategory(nextCat);
               setSubcategory(nextSub);
@@ -1139,12 +1193,29 @@ export default function LibraryPage() {
             })}
             {papers.length === 0 && (
               <Empty icon="📚"
-                title={totalAll === 0 ? "文库还是空的" : "该条件下没有论文"}
-                desc={totalAll === 0
+                title={libraryTotal === 0 ? "文库还是空的"
+                  : otherCountTotal > 0 ? `「${categoryName(category)}」下还没有论文`
+                  : currentHasPapers ? "该条件下没有论文"
+                  : "文库还是空的"}
+                desc={libraryTotal === 0
                   ? "上传第一篇 PDF，系统会自动完成版式解析、参考文献抽取、语义去重与自动分类。"
-                  : "换个学科或方向看看，或放宽年份等筛选条件。"}
-                action={totalAll === 0
+                  : otherCountTotal > 0
+                  // 关键：论文其实在别的分类里。必须点名并给出一键跳转，
+                  // 否则用户看着空列表会认定「上传没成功 / 论文丢了」。
+                  ? `你的文库里有 ${otherCountTotal} 篇论文在其它学科：${otherCountLabels}。点下面的按钮直接过去看。`
+                  : currentHasPapers
+                  ? "换个学科或方向看看，或放宽年份等筛选条件。"
+                  : "上传第一篇 PDF，系统会自动完成版式解析、参考文献抽取、语义去重与自动分类。"}
+                action={libraryTotal === 0
                   ? <button className="btn ghost" onClick={() => inputRef.current?.click()}>上传第一篇 PDF</button>
+                  : otherCountTotal > 0
+                  ? <button className="btn primary"
+                    onClick={() => {
+                      const target = otherCatKeys[0];
+                      if (target) { setCategory(target); setSubcategory(""); }
+                    }}>
+                    去看「{otherCatKeys[0] ? categoryName(otherCatKeys[0]) : ""}」里的 {otherCountTotal} 篇
+                  </button>
                   : <button className="btn ghost" onClick={clearFilters}>清除筛选</button>} />
             )}
           </div>

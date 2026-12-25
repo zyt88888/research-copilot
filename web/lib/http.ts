@@ -103,12 +103,22 @@ export async function apiJson<T>(
 ): Promise<T> {
   const r = await apiFetch(pathOrUrl, init, timeoutMs);
   let body: any = null;
-  try { body = await r.json(); } catch { /* 非 JSON 响应按状态码处理 */ }
+  let parseFailed = false;
+  try { body = await r.json(); } catch { parseFailed = true; }
   if (!r.ok) {
     const detail = typeof body === "string" ? body : body?.detail;
     throw new HttpError(
       typeof detail === "string" ? detail : `请求失败（HTTP ${r.status}）`,
       r.status, false, body?.error_code,
+    );
+  }
+  // 200 但响应体不是 JSON（代理返回 HTML 错误页、网关截断的空响应等）：
+  // 直接把 null 交出去，调用方一句 `j.detail` / `j.job_id` 就是
+  // 「Cannot read properties of null」白屏——与之前 `files[0].name` 是同一类
+  // 崩溃。在这里一次性收口，比在几十个调用点各写一遍判空更可靠。
+  if (parseFailed || body === null || body === undefined) {
+    throw new HttpError(
+      `响应格式异常（HTTP ${r.status}，非 JSON 内容）`, r.status, false,
     );
   }
   return body as T;

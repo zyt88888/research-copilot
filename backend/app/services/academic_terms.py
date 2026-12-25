@@ -40,10 +40,21 @@ _TERM_DEFS: list[tuple[str, str | None]] = [
     (r"CNN", None),
     (r"RNN", None),
 ]
-_TERM_RE = re.compile("|".join(f"(?:{p})" for p, _ in _TERM_DEFS), re.I)
+# 术语正则必须带**词边界**。
+#
+# 没有 \b 时的真实后果：缩写型术语（RAG、CNN、ViT…）会命中单词内部，
+# 于是 "paragraph" 里的 "rag"、"storage" 里的 "rag"、"fragment" 里的
+# "rag" 全被当成术语切出来——原文被从中间劈开，译文必然语序错乱。
+# 实测 "This is a test paragraph for retry logic." 被切成
+# ['This is a test pa', 'rag', 'raph for retry logic.']，译文直接变成乱码。
+#
+# \b 只在词边界处生效，能挡住词内匹配；但对含空格/连字符的复合术语
+# （"self-attention"、"multi head attention"）两侧的 \b 同样正确，
+# 因为连字符与空格本身就是非单词字符。
+_TERM_RE = re.compile(
+    r"\b(?:" + "|".join(f"(?:{p})" for p, _ in _TERM_DEFS) + r")\b", re.I)
 TERM_RE = _TERM_RE  # 供 nmt.py 做分段翻译
-_CANON = [(re.compile(p, re.I), c) for p, c in _TERM_DEFS]
-
+_CANON = [(re.compile(r"\b(?:" + p + r")\b", re.I), c) for p, c in _TERM_DEFS]
 # 已知错误译法 → 规范中文。只在命中明确模式时替换，避免误伤普通中文。
 _BAD_ZH: list[tuple[re.Pattern, str]] = [
     (re.compile(r"自\s*己\s*注\s*意\s*力?"), "自注意力"),

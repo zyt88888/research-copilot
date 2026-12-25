@@ -26,6 +26,8 @@ export type PaperPage = {
   per_category: number | null; next_cursor: string | null;
   /** 全库 distinct 年份（与当前筛选无关），用于渲染年份多选控件 */
   available_years: number[];
+  /** 各一级学科的篇数（全库口径，与当前筛选无关），用于分类条上的计数徽标 */
+  category_counts: Record<string, number>;
 };
 
 export async function listPapers(opts: {
@@ -60,6 +62,7 @@ export async function listPapers(opts: {
     papers: j.papers || [], total: j.total ?? 0, total_all: j.total_all ?? j.total ?? 0,
     limit: j.limit ?? 30, per_category: j.per_category ?? null,
     available_years: j.available_years ?? [],
+    category_counts: j.category_counts ?? {},
     next_cursor: j.next_cursor ?? null,
   };
 }

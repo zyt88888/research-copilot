@@ -83,8 +83,25 @@ def _start():
     tracking.start_scheduler()
     # 游客兜底清理：启动扫一次 + 每 10 分钟一次（用户直接关浏览器不发登出请求）
     purge.start_scheduler()
+    # 过期的「待确认重复」任务：临时 PDF 留着用户才能选并存/覆盖，
+    # 但用户也可能永远不选。超过 24 小时就把文件清掉，避免磁盘被占满。
+    threading.Thread(target=_cleanup_stale_jobs_loop, name="job-gc",
+                     daemon=True).start()
     # 验证码表清理（3 天前的行没用了，留着只会让按账号查最近一条变慢）
     verify.purge_old()
+
+
+def _cleanup_stale_jobs_loop() -> None:
+    """定期回收过期任务的临时文件（启动后先跑一次，之后每小时一次）。"""
+    import time
+    while True:
+        try:
+            n = jobs.cleanup_stale_duplicates()
+            if n:
+                log.info("已清理 %d 个过期重复任务的临时文件", n)
+        except Exception:  # pragma: no cover - 清理失败不能拖垮服务
+            log.exception("清理过期任务临时文件失败")
+        time.sleep(3600)
 
 
 @app.get("/api/health")

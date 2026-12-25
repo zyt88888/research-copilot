@@ -251,7 +251,18 @@ export default function CopilotPage() {
     try {
       const text = await csvFile.text();
       const result = await run("csv", { content: text, filename: csvFile.name, target: csvTarget });
-      if (result) setChart(result);
+      // 渲染期会访问 chart.table.rows.length / chart.table.columns.length，
+      // 表格结构缺失就是整块渲染崩溃。这里补成安全形状再进 state。
+      if (result) {
+        setChart({
+          ...result,
+          table: {
+            ...(result.table || {}),
+            rows: Array.isArray(result.table?.rows) ? result.table.rows : [],
+            columns: Array.isArray(result.table?.columns) ? result.table.columns : [],
+          },
+        });
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -338,7 +349,8 @@ export default function CopilotPage() {
           <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 8 }}>
             可用参考文献 {outline.references?.length || 0} 条
             {outline.dropped_references ? `，剔除虚构引用 ${outline.dropped_references} 条` : ""}
-            {outline.notice ? ` · 注意：${outline.notice.slice(0, 80)}` : ""}
+            {typeof outline.notice === "string" && outline.notice
+              ? ` · 注意：${outline.notice.slice(0, 80)}` : ""}
           </div>
         </section>
       )}

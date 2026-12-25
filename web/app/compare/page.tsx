@@ -75,7 +75,15 @@ export default function ComparePage() {
         body: JSON.stringify({ old_id: oldId, new_id: newId }),
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      setDiff(await r.json());
+      // 不要把响应体直接塞进 state：渲染期会无条件访问 diff.added_sections.length
+      // 与 diff.removed_sections.length，字段缺失就是整页白屏
+      // （「Cannot read properties of undefined」）。这里补齐成安全形状。
+      const j = await r.json();
+      setDiff({
+        ...j,
+        added_sections: Array.isArray(j?.added_sections) ? j.added_sections : [],
+        removed_sections: Array.isArray(j?.removed_sections) ? j.removed_sections : [],
+      });
     } catch (e) {
       setDiffErr(e instanceof Error ? e.message : String(e));
     } finally { setDiffLoading(false); }

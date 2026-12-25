@@ -671,15 +671,19 @@ def _ingest_sync(user_id: str, save_path: Path, name: str, pid: str,
                 "arxiv_id": parsed.get("arxiv_id"),
             },
         }
+    cat = _classify_parsed(parsed)
     store.save_paper(user_id, parsed, str(save_path), pid,
                      overwrite_id=overwrite_id,
-                     category=_classify_parsed(parsed))
+                     category=cat)
     threading.Thread(target=_async_enrich, args=(user_id, pid), daemon=True).start()
     return {
         "status": "ok", "paper_id": pid, "title": parsed["title"],
         "arxiv_id": parsed.get("arxiv_id"), "num_pages": parsed.get("num_pages"),
         "page_flags": parsed.get("page_flags", {}),
         "refs_count": len(parsed.get("refs") or []),
+        # 与异步路径一致：把分类回给前端，前端据此切换视图
+        "category": cat.get("category") or "other",
+        "subcategory": cat.get("subcategory") or "",
     }
 
 
@@ -799,11 +803,16 @@ def _run_job(job_id: str, claimed: dict | None = None) -> None:
             job_id, status="done", stage="done",
             stage_label=jobs.stage_label("done"), progress=100,
             finished_at=jobs._now(),
+            # category 一定要带上：前端要靠它把视图切到这篇论文所在的分类。
+            # 不带的话，用户传一篇非计算机的论文后，列表里根本看不到它，
+            # 界面却提示「已加入文库」——用户只会认为上传失败。
             result={"status": "ok", "paper_id": job["paper_id"],
                     "title": parsed["title"], "num_pages": parsed.get("num_pages"),
                     "refs_count": len(parsed.get("refs") or []),
                     "ocr_pages": parsed.get("ocr_pages", 0),
                     "ocr_skipped": parsed.get("ocr_skipped", 0),
+                    "category": category.get("category") or "other",
+                    "subcategory": category.get("subcategory") or "",
                     "tables_count": tables})
     except _Canceled:
         jobs.update(job_id, status="canceled", stage="canceled",
@@ -819,9 +828,22 @@ def _run_job(job_id: str, claimed: dict | None = None) -> None:
         jobs.write_log(job_id, detail)
         jobs.update(job_id, status="failed", stage="failed",
                     stage_label=jobs.stage_label("failed"),
-                    error_code=jobs.error_code_from(exc), error_message=str(exc),
+                    error_code=jobs.error_code_from(exc),
+                    error_message=str(exc),
                     message=str(exc) or exc.__class__.__name__,
                     log_path=f"/api/jobs/{job_id}/log", finished_at=jobs._now())
+        # 失败也要删掉已落盘的临时 PDF：否则反复上传坏文件会在磁盘上
+        # 堆出一堆永不回收的大文件（任务终态是 failed，用户不会再管它）。
+        #
+        # 但**必须先确认这篇论文没有落库**：入库后 papers.path 指向的就是
+        # 同一个 save_path，此时删文件等于删掉已入库论文的原 PDF（用户点
+        # 「下载原文」会 404）。判据用 papers 表里有没有这一行——有就说明
+        # 已入库，文件要留着。
+        try:
+            if not store.paper_meta(user_id, job["paper_id"], columns="id"):
+                Path(job["save_path"]).unlink(missing_ok=True)
+        except OSError:
+            pass
     finally:
         try:
             os.remove(progress_file)

@@ -605,6 +605,18 @@ def list_papers_page(user_id: str, q: str | None = None, category: str | None = 
         available_years = [int(r["year"]) for r in conn.execute(
             "SELECT DISTINCT year FROM papers WHERE user_id=? AND year IS NOT NULL "
             "ORDER BY year DESC", [user_id]).fetchall()]
+        # 各一级学科的篇数（全库口径，与当前筛选无关）。
+        #
+        # 为什么必须有它：文库默认视图是「计算机科学」，而论文按内容自动归类。
+        # 用户传一篇数学论文 → 归到「数学」→ 默认视图里这篇根本不出现，列表
+        # 看起来是空的，界面却提示「已加入文库」。没有这个计数，用户既不知道
+        # 自己的论文去了哪，也看不出该点哪个分类条——只能挨个点过去试。
+        # 把计数摆在分类条上，「哪一类有几篇」一眼可见。
+        category_counts = {}
+        for r in conn.execute(
+                "SELECT category, COUNT(*) AS n FROM papers WHERE user_id=? "
+                "GROUP BY category", [user_id]).fetchall():
+            category_counts[r["category"] or "other"] = int(r["n"] or 0)
 
     papers = []
     for row in rows:
@@ -620,6 +632,7 @@ def list_papers_page(user_id: str, q: str | None = None, category: str | None = 
     return {"papers": papers, "total": total, "total_all": total_all,
             "per_category": per_n if capped else None, "limit": limit,
             "available_years": available_years,
+            "category_counts": category_counts,
             "next_cursor": str(nxt) if nxt < total else None}
 
 

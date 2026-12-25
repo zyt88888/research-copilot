@@ -13,7 +13,18 @@ from __future__ import annotations
 import uuid
 
 from ..settings import user_subdir
-from . import arxiv, dedup, pdf_parser, store
+from . import arxiv, classify, dedup, pdf_parser, store
+
+
+def _classify_parsed(parsed: dict) -> dict:
+    """入库分类：与上传路径同一套逻辑，分类绝不允许把入库搞挂。"""
+    try:
+        return classify.classify_text(
+            parsed.get("title") or "", parsed.get("abstract") or "",
+            classify.sections_of(parsed.get("chunks")))
+    except Exception:
+        return {"category": "other", "subcategory": "", "source": "rule",
+                "confidence": 0.0, "reason": "分类异常，退回其他"}
 
 
 def fetch_and_ingest(user_id: str, arxiv_id: str, force: bool = False) -> dict:
@@ -45,7 +56,13 @@ def fetch_and_ingest(user_id: str, arxiv_id: str, force: bool = False) -> dict:
                 "paper_id": dup.get("paper_id"),
                 "title": parsed.get("title")}
     pid = uuid.uuid4().hex[:12]
-    store.save_paper(user_id, parsed, str(path), pid)
+    # 必须带分类入库：否则这篇论文会退回「其他」，而文库默认视图是
+    # 「计算机科学」——用户在检索结果里点了「加入文库」，回头却在自己的
+    # 文库里找不到它（列表空，界面不报错）。这与上传路径是同一个根因。
+    category = _classify_parsed(parsed)
+    store.save_paper(user_id, parsed, str(path), pid, category=category)
     return {"status": "ok", "paper_id": pid, "arxiv_id": parsed.get("arxiv_id"),
             "title": parsed.get("title"), "num_pages": parsed.get("num_pages"),
-            "refs_count": len(parsed.get("refs") or [])}
+            "refs_count": len(parsed.get("refs") or []),
+            "category": category.get("category") or "other",
+            "subcategory": category.get("subcategory") or ""}

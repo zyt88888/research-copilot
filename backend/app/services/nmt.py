@@ -137,6 +137,41 @@ def _translate_segments(tok, mdl, src: str) -> str:
     return "，".join(s.strip() for s in outs if s.strip())
 
 
+def _translate_whole(tok, mdl, src: str) -> str:
+    """整句翻译：退化时加强 penalty 重试一次，仍退化则返回空串。
+
+    返回空串表示「这条路走不通」，调用方应退回分段翻译。
+    """
+    out = _generate(tok, mdl, [src], 1.25, 3)[0].strip()
+    if is_degenerate(src, out):
+        out = _generate(tok, mdl, [src], 1.6, 2)[0].strip()
+        if is_degenerate(src, out):
+            return ""
+    return out
+
+
+def _apply_canonical_terms(text: str, src: str) -> str:
+    """把译文里**没被翻译的英文术语**换成规范中文译法。
+
+    整句翻译时模型可能原样保留 "self-attention"；译法表里有对应的中文
+    （自注意力）时用它替上，译文才是中文读者能用的。
+    规范译法本身就是英文的（Transformer/BERT 这类专名）则保持原样。
+    """
+    if not text:
+        return text
+    out = text
+    for kind, raw in academic_terms.split_segments(src):
+        if kind != "term":
+            continue
+        canon = academic_terms.canonical_text(raw)
+        if not canon or not re.search(r"[一-鿿]", canon):
+            continue          # 规范译法是英文专名：保持原样，不做替换
+        # 只替换「原样保留了英文术语」的情况；若模型已译出中文术语，
+        # 这里匹配不到（英文原词不在译文里），自然跳过。
+        out = re.sub(re.escape(raw), canon, out, flags=re.I)
+    return out
+
+
 def _translate_with_terms(tok, mdl, src: str) -> str:
     """术语分段翻译：学术名词用规范译法，只把连接性散文送 NMT。
 
@@ -158,12 +193,37 @@ def _translate_with_terms(tok, mdl, src: str) -> str:
             retry = _generate(tok, mdl, [source], 1.6, 2)[0].strip()
             out = "" if is_degenerate(source, retry) else retry
         translated[i] = out
+    # 分段翻译最大的坑：**同一句译文被拼进多个片段**。
+    # 模型面对 "The "、" improves performance." 这种被术语切碎的短片段时，
+    # 常常把整句都吐出来；两段各来一遍，拼起来就成了
+    # 「…机制提升了性能。该点积注意力机制提升了性能。」这种复读文本——
+    # 用户看到的是一句重复的译文，比不翻译还糟。
+    #
+    # 修法：出现重复译文时只保留一次，放在**第一个**片段的位置上，
+    # 其余重复项丢弃（保留原文碎片也不拼接）。为什么保留第一个而不是
+    # 保留最长的：分段是按术语切出来的，第一个散文段通常是句子的开头，
+    # 模型对它的输出最可能是完整句；换成"最长的"会打乱语序。
+    seen_outputs: set[str] = set()
+    dropped_echo: set[int] = set()
+    for i in prose_idx:
+        out = translated.get(i)
+        if not out:
+            continue
+        if out in seen_outputs:
+            translated[i] = ""
+            dropped_echo.add(i)
+        else:
+            seen_outputs.add(out)
     pieces: list[str] = []
     for i, (kind, text) in enumerate(segments):
         if kind == "term":
             pieces.append(academic_terms.canonical_text(text))
         elif i in translated and translated[i]:
             pieces.append(translated[i])
+        elif i in dropped_echo:
+            # 复读片段：译文已在前一段出现过，原文碎片也不能再拼上去，
+            # 否则会变成「译文。transformers.」这种半中半英的拼接。
+            continue
         else:
             # 纯标点/空格/无法翻译的碎片：原样保留，绝不编造
             pieces.append(text)
@@ -254,10 +314,22 @@ def translate(texts: list[str], batch_size: int = 8) -> list[str] | None:
             for j in namey:
                 # 列表型段落只翻其中的完整句子，不编造人名
                 results[j] = _fix_terms(_translate_prose(tok, mdl, group[j]))
-            # 含学术术语的文本走分段翻译，术语不进模型
+            # 含学术术语的文本：先试**整句翻译**。
+            #
+            # 为什么不是直接分段：分段会把句子按术语切开，模型每段只看到
+            # 半句话，常常把整句吐出来或漏译，拼接后语序错乱
+            # （实测 "…机制提升了性能。该点积注意力机制提升了性能。"）。
+            # 整句翻译的语序天然正确，术语问题由 _fix_terms 与
+            # _apply_canonical_terms 事后修正即可。
+            # 整句退化时才退回分段翻译（那里有规范译法兜底）。
             termy = [j for j in usable if academic_terms.contains_term(group[j])]
             for j in termy:
-                results[j] = _fix_terms(_translate_with_terms(tok, mdl, group[j][:1200]))
+                src = group[j][:1200]
+                whole = _translate_whole(tok, mdl, src)
+                if whole:
+                    results[j] = _fix_terms(_apply_canonical_terms(whole, src))
+                else:
+                    results[j] = _fix_terms(_translate_with_terms(tok, mdl, src))
             usable = [j for j in usable if j not in termy]
             if not usable:
                 out.extend(results)

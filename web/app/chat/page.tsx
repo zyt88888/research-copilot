@@ -332,7 +332,14 @@ export default function ChatPage() {
       const r = await fetch(url, { method: "POST",
         headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      setAnswer(await r.json());
+      // 渲染期会访问 answer.sources.map 与 answer.dropped_citations.join，
+      // 字段缺失就会整页白屏。这里把响应补成安全形状再进 state。
+      const j = await r.json();
+      setAnswer({
+        ...j,
+        sources: Array.isArray(j?.sources) ? j.sources : [],
+        dropped_citations: Array.isArray(j?.dropped_citations) ? j.dropped_citations : [],
+      });
     } catch (e) {
       setAnswerErr(e instanceof Error ? e.message : String(e));
     } finally {

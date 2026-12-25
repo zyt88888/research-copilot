@@ -337,3 +337,38 @@ def write_log(job_id: str, text: str) -> None:
 
 def log_path(job_id: str) -> Path:
     return Path(DATA_DIR) / "logs" / "jobs" / f"{job_id}.log"
+
+
+# 待确认（duplicate）任务的最长保留时间：超过后自动清理临时 PDF。
+# 为什么需要：重复任务的临时文件要留着，用户才可能选「并存入库」——
+# 但用户也可能永远不选（关页面走人）。不清理的话，这些文件会永久占着
+# 磁盘，而且没有任何机制会回收它们。
+DUP_TTL_HOURS = 24
+
+
+def cleanup_stale_duplicates() -> int:
+    """清理过期的「待确认重复」任务的临时文件（任务记录本身保留）。
+
+    只删文件、不删任务记录：任务记录是用户能看到的操作历史，清掉会让人
+    以为自己传过的东西凭空消失。文件删掉后，用户再点「并存入库」会明确
+    失败并提示重新上传，而不是静默地入库一份已经被删的论文。
+    """
+    cutoff = (datetime.now(timezone.utc)
+              - timedelta(hours=DUP_TTL_HOURS)).isoformat(timespec="seconds")
+    rows = db.query(
+        "SELECT id, payload FROM jobs WHERE status='duplicate' AND created_at < ?",
+        (cutoff,))
+    n = 0
+    for row in rows:
+        payload = db.loads(row["payload"], {})
+        path = payload.get("save_path")
+        if not path:
+            continue
+        try:
+            p = Path(path)
+            if p.is_file():
+                p.unlink(missing_ok=True)
+                n += 1
+        except OSError:
+            continue
+    return n

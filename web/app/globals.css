@@ -922,6 +922,30 @@ img { border-radius: var(--r-sm); }
 }
 .cat-tab:focus-visible { outline: none; box-shadow: var(--shadow-glow); }
 
+/* 分类条上的篇数徽标：让「哪一类有几篇」一眼可见。
+   论文按内容自动归类，默认视图（计算机）里可能看不到刚传的那篇；
+   有了计数，用户不用挨个点分类条去试。 */
+.cat-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--line-soft);
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.cat-tab.active .cat-count {
+  background: rgba(255, 255, 255, .25);
+  color: #fff;
+}
+
 /* 二级方向条：视觉上必须明显从属于一级，否则用户会以为这是第二排大类。
    做法是缩小字号/内距 + 左侧加一条短竖线，不再给每个方向配一种颜色。 */
 .cat-subbar {

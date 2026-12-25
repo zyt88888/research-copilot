@@ -10,14 +10,17 @@
  */
 import { DISCIPLINES } from "../../lib/taxonomy";
 
-export default function CategoryBar({ category, subcategory, onSelect }: {
+export default function CategoryBar({ category, subcategory, counts, onSelect }: {
   category: string;
   subcategory: string;
+  /** 各一级学科的篇数（全库口径）。没传就不显示徽标，组件保持向后兼容。 */
+  counts?: Record<string, number>;
   /** (学科, 方向)；切学科时必须把方向重置为空串 */
   onSelect: (category: string, subcategory: string) => void;
 }) {
   const active = DISCIPLINES.find(d => d.key === category);
   const subs = active?.subs ?? [];
+  const n = (key: string) => counts?.[key] ?? 0;
 
   return (
     <>
@@ -27,9 +30,15 @@ export default function CategoryBar({ category, subcategory, onSelect }: {
         {DISCIPLINES.map(d => (
           <button key={d.key} role="tab" aria-selected={category === d.key}
             className={`cat-tab${category === d.key ? " active" : ""}`}
-            title={d.label}
+            title={`${d.label}（${n(d.key)} 篇）`}
             onClick={() => onSelect(d.key, "")}>
             {d.label}
+            {/* 篇数徽标：用户上传的论文按内容自动归类，默认视图（计算机）
+                里可能看不到刚传的那篇。有了计数，哪一类有几篇一眼可见，
+                不用挨个点分类条去试。 */}
+            {counts && n(d.key) > 0 && (
+              <span className="cat-count" aria-label={`${n(d.key)} 篇`}>{n(d.key)}</span>
+            )}
           </button>
         ))}
       </div>
