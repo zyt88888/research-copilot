@@ -37,7 +37,7 @@ DATA_DIR=../data/demo DB_PATH=../data/demo/app.db \
 # 前端见 README §7.0；打开 /login，账号 15182200051，密码 kyxzs12345678（仅本地演示）
 ```
 
-> 注：**演示数据（约 60 MB）不收录进 Git 仓库**，随竞赛提交压缩包 `research-copilot_2026-12-26_v14-competition.zip` 一并提供，解压即在位。GitHub 仓库里的 `data/app.db` 是运行期主库，也已移出版本控制（部署时由后端按需创建，是线上多用户部署的正确初始状态：每位注册者从空库开始）。评审若只想立刻看效果，直接访问在线演示站用评审账号登录，线上预置的正是同一份演示数据。
+> 注：**演示数据（约 60 MB）不收录进 Git 仓库**，随竞赛提交压缩包 `research-copilot_2026-12-26_v15-competition.zip` 一并提供，解压即在位。GitHub 仓库里的 `data/app.db` 是运行期主库，也已移出版本控制（部署时由后端按需创建，是线上多用户部署的正确初始状态：每位注册者从空库开始）。评审若只想立刻看效果，直接访问在线演示站用评审账号登录，线上预置的正是同一份演示数据。
 
 ## 四、本次改造已完成
 
@@ -77,7 +77,7 @@ DATA_DIR=../data/demo DB_PATH=../data/demo/app.db \
 
 ## 六、仓库推送（✅ 已完成）
 
-仓库 `https://github.com/zyt88888/research-copilot` 为 Public，**已推送完成**：远端 HEAD 与本地完全一致，完整历史（从最初的目录结构重构、阶段 A/B/C 演进到竞赛提交版 v1.1～v1.16）全部保留，未做任何历史压缩或强推覆盖。
+仓库 `https://github.com/zyt88888/research-copilot` 为 Public，**已推送完成**：远端 HEAD 与本地完全一致，完整历史（从最初的目录结构重构、阶段 A/B/C 演进到竞赛提交版 v1.1～v1.17）全部保留，未做任何历史压缩或强推覆盖。
 
 推送时遇到并已解决的网络问题（供后续维护参考）：
 
@@ -93,6 +93,6 @@ DATA_DIR=../data/demo DB_PATH=../data/demo/app.db \
 
 ## 七、附：本地提交包（备份用）
 
-`research-copilot_2026-12-26_v14-competition.zip` = 完整源码 + `docs/`（技术文档 PDF 与演示视频成片）+ `data/demo/`（演示库与论文 PDF）+ 测试与环境模板，已剔除 `.git`（完整历史以 GitHub 仓库为准）、`node_modules` 与构建产物。
+`research-copilot_2026-12-26_v15-competition.zip` = 完整源码 + `docs/`（技术文档 PDF 与演示视频成片）+ `data/demo/`（演示库与论文 PDF）+ 测试与环境模板，已剔除 `.git`（完整历史以 GitHub 仓库为准）、`node_modules` 与构建产物。
 
-重新打包：`python make-competition-zip.py v14`（脚本在工作区根目录）。
+重新打包：`python make-competition-zip.py v15`（脚本在工作区根目录）。
