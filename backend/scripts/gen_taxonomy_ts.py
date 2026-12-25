@@ -49,49 +49,95 @@ def render() -> str:
         lines.append("  ] },")
     lines.append("];")
     lines.append("")
-    lines.append("export const DISCIPLINE_LABELS: Record<string, string> = "
-                 "Object.fromEntries(DISCIPLINES.map(d => [d.key, d.label]));")
-    lines.append("")
-    lines.append("export const DISCIPLINE_SHORT: Record<string, string> = "
-             "Object.fromEntries(DISCIPLINES.map(d => [d.key, d.short]));")
-    lines.append("")
-    lines.append("export const SUB_LABELS: Record<string, string> = "
-                 "Object.fromEntries(")
-    lines.append("  DISCIPLINES.flatMap(d => d.subs.map(s => [s.key, s.label] as const)));")
-    lines.append("")
-    lines.append("export const SUB_PARENT: Record<string, string> = "
-                 "Object.fromEntries(")
-    lines.append("  DISCIPLINES.flatMap(d => d.subs.map(s => [s.key, d.key] as const)));")
-    lines.append("")
-    lines.append("// 改造前的 7 大类 → [一级, 二级]。仅用于显示老数据，写库走服务端。")
-    lines.append("export const LEGACY_MAP: Record<string, [string, string]> = {")
+    lines.append("""\
+/** 自定义学科/方向：用户自行输入的值以 custom: 前缀落库，展示时去掉前缀。 */
+export const CUSTOM_PREFIX = "custom:";
+export function isCustom(value?: string | null): boolean {
+  return !!value && value.startsWith(CUSTOM_PREFIX);
+}
+export function customText(value?: string | null): string {
+  return isCustom(value) ? (value as string).slice(CUSTOM_PREFIX.length) : "";
+}
+
+export const DISCIPLINE_LABELS: Record<string, string> = Object.fromEntries(DISCIPLINES.map(d => [d.key, d.label]));
+
+export const DISCIPLINE_SHORT: Record<string, string> = Object.fromEntries(DISCIPLINES.map(d => [d.key, d.short]));
+
+export const SUB_LABELS: Record<string, string> = Object.fromEntries(
+  DISCIPLINES.flatMap(d => d.subs.map(s => [s.key, s.label] as const)));
+
+export const SUB_PARENT: Record<string, string> = Object.fromEntries(
+  DISCIPLINES.flatMap(d => d.subs.map(s => [s.key, d.key] as const)));
+
+// 改造前的 7 大类 → [一级, 二级]。仅用于显示老数据，写库走服务端。
+export const LEGACY_MAP: Record<string, [string, string]> = {""".rstrip())
     for k, (cat, sub) in LEGACY_MAP.items():
         lines.append(f'  {k}: ["{cat}", "{sub}"],')
-    lines.append("};")
-    lines.append("")
-    lines.append("/** 把任意输入收敛成合法的一级/二级（与服务端 normalize 同语义）。 */")
-    lines.append("export function normalizeCategory(")
-    lines.append("  category?: string | null, subcategory?: string | null,")
-    lines.append("): [string, string] {")
-    lines.append("  const cat = (category || \"\").trim();")
-    lines.append("  const sub = (subcategory || \"\").trim();")
-    lines.append("  if (!DISCIPLINE_LABELS[cat]) {")
-    lines.append("    if (LEGACY_MAP[cat]) return LEGACY_MAP[cat];")
-    lines.append("    if (SUB_PARENT[cat]) return [SUB_PARENT[cat], cat];")
-    lines.append("    if (SUB_PARENT[sub]) return [SUB_PARENT[sub], sub];")
-    lines.append("    return [\"other\", \"\"];")
-    lines.append("  }")
-    lines.append("  if (sub && SUB_PARENT[sub] === cat) return [cat, sub];")
-    lines.append("  return [cat, \"\"];")
-    lines.append("}")
-    lines.append("")
-    lines.append("/** 展示用全名：「计算机科学 · 自然语言处理」。 */")
-    lines.append("export function categoryName(category?: string | null,")
-    lines.append("                              subcategory?: string | null): string {")
-    lines.append("  const [cat, sub] = normalizeCategory(category, subcategory);")
-    lines.append("  const base = DISCIPLINE_LABELS[cat] || DISCIPLINE_LABELS.other;")
-    lines.append("  return sub ? `${base} · ${SUB_LABELS[sub] || sub}` : base;")
-    lines.append("}")
+    lines.append("""\
+};
+
+/** 把任意输入收敛成合法的一级/二级（与服务端 normalize 同语义）。 */
+export function normalizeCategory(
+  category?: string | null, subcategory?: string | null,
+): [string, string] {
+  const cat = (category || "").trim();
+  const sub = (subcategory || "").trim();
+  if (!cat && !sub) return ["other", ""];
+  // 自定义学科原样保留；自定义方向仅当学科也是自定义时一并保留。
+  if (isCustom(cat)) return [cat, isCustom(sub) ? sub : ""];
+  if (!DISCIPLINE_LABELS[cat]) {
+    if (LEGACY_MAP[cat]) return LEGACY_MAP[cat];
+    if (SUB_PARENT[cat]) return [SUB_PARENT[cat], cat];
+    if (isCustom(sub)) return ["other", sub];
+    if (SUB_PARENT[sub]) return [SUB_PARENT[sub], sub];
+    return ["other", ""];
+  }
+  if (isCustom(sub)) return [cat, sub];
+  if (sub && SUB_PARENT[sub] === cat) return [cat, sub];
+  return [cat, ""];
+}
+
+/** 落库值 → 输入框展示文本。 */
+export function catInputValue(stored?: string | null): string {
+  if (isCustom(stored)) return customText(stored);
+  return DISCIPLINE_LABELS[stored || ""] || "";
+}
+
+/** 落库值 → 方向输入框展示文本。 */
+export function subInputValue(stored?: string | null): string {
+  if (isCustom(stored)) return customText(stored);
+  return SUB_LABELS[stored || ""] || "";
+}
+
+/** 学科输入文本 → 落库值：命中预设用 key，否则加 custom: 前缀。 */
+export function encodeCatInput(text: string): string {
+  const t = (text || "").trim();
+  if (!t) return "other";
+  const hit = DISCIPLINES.find(d => d.label === t || d.key === t);
+  return hit ? hit.key : `${CUSTOM_PREFIX}${t}`;
+}
+
+/** 方向输入文本 → 落库值：命中当前学科预设用 key，否则加 custom: 前缀。 */
+export function encodeSubInput(catStored: string, text: string): string {
+  const t = (text || "").trim();
+  if (!t) return "";
+  const def = DISCIPLINES.find(d => d.key === catStored);
+  const hit = def?.subs.find(s => s.label === t || s.key === t);
+  if (hit) return hit.key;
+  // 预设学科下的自定义方向仍需 custom: 前缀，服务端 normalize 才会保留。
+  return `${CUSTOM_PREFIX}${t}`;
+}
+
+/** 展示用全名：「计算机科学 · 自然语言处理」。自定义值去掉前缀显示原文。 */
+export function categoryName(category?: string | null,
+                              subcategory?: string | null): string {
+  const [cat, sub] = normalizeCategory(category, subcategory);
+  const base = isCustom(cat) ? customText(cat)
+    : (DISCIPLINE_LABELS[cat] || DISCIPLINE_LABELS.other);
+  if (!sub) return base;
+  const subLabel = isCustom(sub) ? customText(sub) : (SUB_LABELS[sub] || sub);
+  return `${base} · ${subLabel}`;
+}""".rstrip())
     lines.append("")
     return "\n".join(lines)
 

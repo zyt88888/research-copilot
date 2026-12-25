@@ -252,7 +252,10 @@ def _remove_assets(user_id: str, meta: dict | None) -> None:
         return
     from pathlib import Path as _P
     from .thumbnails import cover_path
-    targets = [resolve_pdf_path(meta),
+    # strict=True：删除只认 DB 记录的精确路径，绝不走 resolve_pdf_path 的目录
+    # 扫描兜底——否则删「并存入库」的 {pid}_xxx.pdf 时，若该文件已被任务清理，
+    # 兜底会按后缀命中并误删库内原论文 xxx.pdf。
+    targets = [resolve_pdf_path(meta, strict=True),
                str(cover_path(user_id, meta.get("id") or ""))]
     for f in targets:
         if not f:
@@ -400,7 +403,7 @@ def paper_meta(user_id: str, paper_id: str, columns: str | None = None) -> dict 
     return data
 
 
-def resolve_pdf_path(meta: dict) -> str | None:
+def resolve_pdf_path(meta: dict, strict: bool = False) -> str | None:
     """把论文的 PDF 路径解析到当前环境。
 
     DB 中可能保存入库时的绝对路径，在其他机器或容器中不一定存在；
@@ -419,21 +422,33 @@ def resolve_pdf_path(meta: dict) -> str | None:
     uid = meta.get("user_id") or ""
     cands = [raw,
              str(_P(_DD) / raw) if raw and not _P(raw).is_absolute() else "",
-             str(_P(_DD) / "users" / uid / "uploads" / fname)
-             if fname and uid else "",
              str(_P(_DD) / "users" / uid / "uploads" / f"{pid}_{fname}")
              if fname and pid and uid else "",
-             str(_P(_DD) / "uploads" / fname) if fname else "",
              str(_P(_DD) / "uploads" / f"{pid}_{fname}") if fname and pid else ""]
+    # 无前缀的 uploads/{fname} 只用于「老库没有记录路径时」读取兼容；
+    # 删除（strict=True）或已明确记录 path 时严禁退化到它——同名不同论文
+    # 会互相命中，曾造成删除并存论文时误删原 PDF。
+    if not strict and not raw:
+        cands += [
+            str(_P(_DD) / "users" / uid / "uploads" / fname)
+            if fname and uid else "",
+            str(_P(_DD) / "uploads" / fname) if fname else "",
+        ]
     for c in cands:
         if c and _P(c).is_file():
             return c
-    # 最后兜底：uploads 下按文件名后缀匹配（含老目录）
-    for up in (_P(_DD) / "users" / uid / "uploads", _P(_DD) / "uploads"):
-        if fname and up.is_dir():
-            for p in up.iterdir():
-                if p.name.endswith(fname):
-                    return str(p)
+    # 最后兜底：uploads 下按「精确文件名或 {paper_id}_文件名」匹配（含老目录）。
+    # 严禁用 endswith(fname)：同名不同前缀的论文会互相命中，删除路径一旦走到
+    # 这里就会误删别人的 PDF（并存入库场景已实测复现）。
+    if not strict and not raw:
+        exact = {fname}
+        if pid:
+            exact.add(f"{pid}_{fname}")
+        for up in (_P(_DD) / "users" / uid / "uploads", _P(_DD) / "uploads"):
+            if fname and up.is_dir():
+                for p in up.iterdir():
+                    if p.name in exact:
+                        return str(p)
     return None
 
 

@@ -547,6 +547,11 @@ def job_commit(job_id: str, overwrite_id: str | None = Form(None),
     job = jobs.get_owned(user["id"], job_id)
     if not job:
         raise HTTPException(status_code=404, detail="任务不存在或已过期")
+    # 只有待确认状态的重复任务才能 commit；重复点击不会把同一篇重复写库
+    if job["status"] != "duplicate":
+        raise HTTPException(status_code=409, detail="该任务不处于重复确认状态")
+    if not job.get("save_path"):
+        raise HTTPException(status_code=410, detail="临时文件已清理，请重新上传")
     save_path = Path(job["save_path"])
     if not save_path.is_file():
         raise HTTPException(status_code=410, detail="临时文件已清理，请重新上传")
@@ -555,6 +560,9 @@ def job_commit(job_id: str, overwrite_id: str | None = Form(None),
     # user_id，改不到别人的行；这里再挡一层，明确 404。
     if overwrite_id and not store.paper_meta(user["id"], overwrite_id, columns="id"):
         raise HTTPException(status_code=404, detail="要覆盖的论文不存在")
+    # 「覆盖旧记录」必须带出目标 id，否则静默变成并存会让用户误以为已覆盖
+    if not overwrite_id and not force:
+        raise HTTPException(status_code=400, detail="请指定覆盖目标或选择并存入库")
     store.save_paper(user["id"], parsed, str(save_path), job["paper_id"],
                      overwrite_id=overwrite_id, category=_classify_parsed(parsed))
     threading.Thread(target=_async_enrich,

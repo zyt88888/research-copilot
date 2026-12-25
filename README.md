@@ -14,7 +14,7 @@ Lite 版零外部依赖即可启动（无 API Key 自动降级离线模式），
 
 | 模块 | 能力 | 关键实现 |
 |---|---|---|
-| PDF 管理 | 单篇 / 批量上传（多选、拖拽、并发 2 篇入库并汇总结果），基于内容的语义去重提示 | MinHash 指纹 + arXiv 系列判定；批量上传汇总「重复跳过 N 篇，建议保留最新版本」，失败条目逐条展示 |
+| PDF 管理 | 单篇 / 批量上传（多选、拖拽；异步受理、任务条统一跟踪解析进度），基于内容的语义去重与版本确认 | MinHash 指纹 + arXiv 系列判定；重复任务在任务条内提供「覆盖旧记录 / 并存入库 / 不入库」三选一，提交后复用解析缓存秒级入库，失败条目逐条展示 |
 | PDF 解析 | 双栏还原、字号聚类标题树、标题/作者/机构、表格转 MD、公式与图注抽取、参考文献识别、阅读器内联原图 | PyMuPDF + 版面规则，解析结果缓存；机构信息优先取原 PDF 首页文本（OCR 回退），图表按 bbox 2× 裁剪后懒加载 |
 | 语义去重 | 同一论文不同版本的自动归并与差异比对 | 64-permutation MinHash + shingle(5)，`DUP_THRESHOLD=0.45`，arXiv 底号强关联 |
 | 抗幻觉 RAG | 检索 → 证据约束作答 → 引用校验 | BM25 + 稠密向量 + RRF；低置信拒答；生成后剔除无依据引用 |
@@ -1710,7 +1710,19 @@ docker compose up -d --build     # 首次构建较慢，之后秒级
 | 在线演示 | 公网可访问地址 | <https://research-copilot-demo-35667.app.workbuddy.host/?sharecode=KDLPLBD2OB>（公网可访问，浏览器实测登录页正常渲染、`/api/health` 返回 `ok:true`） | ✅ |
 | 体验账号 | 需登录时提供评审专用账号 | `15182200051` / `kyxzs12345678`（23 篇论文、8,527 切片演示库；登录实测返回 200）；演示站另支持手机号注册 | ✅ |
 | 演示视频 | 5–8 分钟、MP4、≥1080p、普通话 | 待重新录制后替换；现有 `docs/demo-video-1080p.mp4` 为旧版占位，不作为最终成片；分镜脚本见 `docs/demo-video-script.md` | ⏳ |
-| 技术文档 | PDF、≤30 页、含 AI 选型与创新点 | `docs/tech-doc.pdf`（见文档头部标注页数，≤30 页） | ✅ |
+| 技术文档 | PDF、≤30 页、含 AI 选型与创新点 | `docs/tech-doc.pdf`（v1.3，25 页，含 AI 选型与创新点，≤30 页） | ✅ |
+
+### v1.16 上传链路与数据安全修复（2026-12-26）
+
+评审/试用反馈「每次上传文档都报错，有的刷新后又上传成功」，逐层排查前端上传组件、同源代理、后台任务与路径解析后，定位并修复了 5 个真实问题：
+
+1. **页面崩溃 `Cannot read properties of undefined (reading 'name')`**：`<input onChange>` 里 `e.target.value = ""` 会把浏览器 live `FileList` 立即清空，而 `handleFiles` 在 `await /api/papers/upload` 之后仍读 `files[0].name`。后端其实已 202 受理并解析完成，前端却在响应回来时崩溃，刷新后论文「又好了」。修复：进入 `handleFiles` 先做 `Array.from(files)` 静态快照，后续全部使用快照；上传受理超时由 10s 提到 120s，避免大文件假失败。
+2. **异步重复任务无确认入口**：后台解析完成后判重会使任务进入 `duplicate` 终态，旧版只在同步上传返回时弹确认框，任务条里只有「清除」，导致重复论文永远卡在「检测到重复，等待确认」。修复：任务条内直接给出「覆盖旧记录 / 并存入库 / 不入库」按钮，共用 `commitDuplicate` 提交路径；SSE 终态提示按 `done / duplicate / failed` 分别处理；「不入库」用 `purge=true` 彻底清除任务。
+3. **删除论文误删同目录其它论文原 PDF**：`store.resolve_pdf_path` 原先按 `endswith(fname)` 扫描兜底，并且无前缀 `uploads/{fname}` 参与删除路径解析。删除「并存入库」的 `{pid}_1409.0473.pdf` 时，若文件已由任务清理，就会误删演示库原有的 `1409.0473.pdf`。修复：新增 `strict=True` 删除路径解析，只认 DB 精确记录与 `{pid}_{fname}`，目录兜底仅用于老库无 path 读取且只按精确文件名；新增 `backend/tests/test_delete_asset_safety.py` 回归测试。
+4. **SSE 终态一律报成功**：`subscribeJobEvents` 对所有终态触发 `onDone`，旧回调一律弹「✓ 已处理完成」。修复：按状态区分提示，重复/失败给出可操作文案。
+5. **前后端分类字典不同步**：`web/lib/taxonomy.ts` 还是旧版 7 大类且缺少自定义学科函数，而生成器 `gen_taxonomy_ts.py` 未同步更新，导致 `test_taxonomy.py` 失败。修复：生成器补齐自定义学科支持，`--check` 与 35 条分类测试全过。
+
+回归验收：`web/scripts/verify_upload_ui.cjs`（单文件新论文、重复覆盖/并存/不入库、批量上传、清理后数据恢复，零 `pageerror`、零页面崩溃）与 `web/scripts/verify_filter_ui.cjs`（年份浮层、多选、不跳屏、导览手动触发）全部通过；后端 530+ 测试通过（仅离线 NMT 环境的 3 条模型用例因无模型文件失败，与上传链路无关）。
 
 **敏感信息自查**：本仓库为公开脱敏版，`.env.example` 中所有密钥字段均为空；`start.sh` 仅注入空值与本地回环配置；已扫描源码，无硬编码的 `sk-` 类 API Key。真实密钥一律由部署环境注入。
 

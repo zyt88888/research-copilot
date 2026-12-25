@@ -92,7 +92,7 @@ function MiniChart({ data }: { data: ChartData }) {
         {indicators.map((ind: any, i: number) => {
           const [x, y] = lift(point(i, maxVal * 1.25), DEPTH);
           return <text key={`label-${i}`} x={x} y={y} fontSize={10} fill="#64748b" textAnchor="middle"
-            dominantBaseline="middle">{ind.name}</text>;
+            dominantBaseline="middle">{ind?.name || ""}</text>;
         })}
       </svg>
     );

@@ -88,6 +88,7 @@ export default function LibraryPage() {
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [batchMsg, setBatchMsg] = useState<string | null>(null);
+  const [dupBusy, setDupBusy] = useState<string | null>(null); // 正在提交重复确认的任务
   const [jobs, setJobs] = useState<any[]>([]);       // 顶部「处理中」任务条
   const [jobsMin, setJobsMin] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
@@ -449,8 +450,18 @@ export default function LibraryPage() {
           onDone: (view) => {
             if (!alive) return;
             setJobs(js => js.map(j => j.job_id === id ? { ...j, ...view } : j));
-            setToast(`✓ ${view.filename || "论文"} 已处理完成`);
-            setTimeout(() => setToast(null), 6000);
+            // SSE 的 done 事件覆盖所有终态（done / duplicate / failed / canceled），
+            // 不能一律报「✓ 已处理完成」——重复与失败必须给出可操作的提示。
+            if (view.status === "duplicate") {
+              setUploadNotice({ kind: "err",
+                text: `⚠ ${view.filename || "论文"} 与库内论文重复，请在「处理中」任务条选择覆盖、并存或不入库` });
+            } else if (view.status === "failed") {
+              setUploadNotice({ kind: "err",
+                text: `✗ ${view.filename || "论文"} 解析失败：${view.message || view.error_code || "未知错误"}` });
+            } else if (view.status === "done") {
+              setToast(`✓ ${view.filename || "论文"} 已处理完成`);
+              setTimeout(() => setToast(null), 6000);
+            }
             refresh(true);   // 完成后原地更新文库列表
           },
           onFallback: () => {
@@ -511,6 +522,10 @@ export default function LibraryPage() {
     } catch (e) { setToast(`✗ ${errorMessage(e)}`); }
   }
 
+  // 上传经同源代理 + 平台网关，大 PDF 可能耗时超过 10s；给受理请求单独更长超时，
+  // 避免「后端其实已受理、前端却报失败，刷新后论文又冒出来」的假失败。
+  const UPLOAD_TIMEOUT_MS = 120000;
+
   // 批量上传：只做受理，不在这里等待解析；任务条统一显示进度
   async function handleBatch(list: File[]) {
     setUploading(true); setDup(null); setDiff(null); setUploadErr(null);
@@ -522,7 +537,8 @@ export default function LibraryPage() {
       const fd = new FormData();
       fd.append("file", file);
       try {
-        const j = await apiJson<any>("/api/papers/upload", { method: "POST", body: fd });
+        const j = await apiJson<any>("/api/papers/upload",
+          { method: "POST", body: fd }, UPLOAD_TIMEOUT_MS);
         if (j.status === "ok") { accepted++; continue; }
         if (j.job_id) {
           accepted++;
@@ -549,32 +565,38 @@ export default function LibraryPage() {
   }
 
   async function handleFiles(files: FileList | null) {
-    if (!files || !files.length) return;
-    if (files.length > 1) { await handleBatch(Array.from(files)); return; }
+    // 致命坑：FileList 是 live 对象，调用方清空 input.value 后它会立即变空，
+    // 导致 await 之后 files[0] 变成 undefined —— 正是「Cannot read properties
+    // of undefined (reading 'name')」页面崩溃的根因。进入函数先做静态快照。
+    const picked = files ? Array.from(files) : [];
+    if (!picked.length) return;
+    if (picked.length > 1) { await handleBatch(picked); return; }
+    const file = picked[0];
     setUploading(true); setDup(null); setDiff(null); setUploadErr(null);
     setUploadDone(null);
     try {
       const fd = new FormData();
-      fd.append("file", files[0]);
+      fd.append("file", file);
       // 上传受理后立即返回，不再有 for(1800) 阻塞轮询
-      const j = await apiJson<any>("/api/papers/upload", { method: "POST", body: fd });
+      const j = await apiJson<any>("/api/papers/upload",
+        { method: "POST", body: fd }, UPLOAD_TIMEOUT_MS);
       if (j.status === "ok") {
         setUploadDone(`✓ 已入库：${j.title?.slice(0, 50)}（${j.num_pages} 页，${j.refs_count} 条参考文献）`);
         setUploadNotice({ kind: "ok", text: `✓ 已入库：${j.title?.slice(0, 50)}（${j.num_pages} 页，自动分类：${j.category || "已识别"}）` });
         await refresh(true);
         return;
       }
-      if (j.status === "duplicate") { await resolveDuplicate(j.job_id, j.duplicate, j.version_diff); return; }
+      if (j.status === "duplicate") { resolveDuplicate(j.job_id, j.duplicate, j.version_diff); return; }
       if (!j.job_id) throw new Error(j.detail || JSON.stringify(j).slice(0, 200));
-      setJobs(js => [{ job_id: j.job_id, filename: files[0].name, status: "queued",
+      setJobs(js => [{ job_id: j.job_id, filename: file.name, status: "queued",
         stage: "上传成功，等待解析", progress: 0, pages_done: 0, pages_total: 0,
         elapsed: 0, error_code: null }, ...js]);
-      setUploadDone(`✓ ${files[0].name} 已受理，任务在上方「处理中」自己跑，可离开页面`);
-      setUploadNotice({ kind: "ok", text: `✓ ${files[0].name} 上传成功，正在后台解析；完成后会再次提示` });
+      setUploadDone(`✓ ${file.name} 已受理，任务在上方「处理中」自己跑，可离开页面`);
+      setUploadNotice({ kind: "ok", text: `✓ ${file.name} 上传成功，正在后台解析；完成后会再次提示` });
       setTimeout(() => setUploadDone(null), 6000);
     } catch (e) {
       setUploadErr(errorMessage(e));
-      setUploadNotice({ kind: "err", text: `✗ ${files[0].name} 上传失败：${errorMessage(e)}` });
+      setUploadNotice({ kind: "err", text: `✗ ${file.name} 上传失败：${errorMessage(e)}` });
     } finally { setUploading(false); }
   }
 
@@ -585,38 +607,53 @@ export default function LibraryPage() {
     setDiff(diff);
   }
 
-  /** 用户对重复论文做出决策：overwrite / keep / skip。 */
-  async function decideDuplicate(action: "overwrite" | "keep" | "skip") {
-    const d = dup?.duplicate;
-    const jobId = dup?.jobId;
+  /** 重复论文决策：overwrite / keep / skip。
+   *  单文件同步返回和任务条异步进入 duplicate 共用同一条提交路径。 */
+  async function commitDuplicate(
+    jobId: string, action: "overwrite" | "keep" | "skip", d: any,
+  ) {
     if (action === "skip") {
-      // 不入库：保留旧记录，仅清掉任务提示
-      if (jobId) await apiFetch(`/api/jobs/${jobId}`, { method: "DELETE" }).catch(() => null);
+      // 不入库：保留旧记录，purge=true 才真正删掉这条待确认任务，刷新后不会重现
+      if (jobId) await apiFetch(`/api/jobs/${jobId}?purge=true`,
+        { method: "DELETE" }).catch(() => null);
       setDup(null); setDiff(null);
       setJobs(js => js.filter(j => j.job_id !== jobId));
+      setUploadErr(null);
       setUploadNotice({ kind: "ok", text: "已保留库内原有论文，本次上传未入库" });
       await refresh(true);
       return;
     }
     if (!jobId) { setUploadErr("任务已过期，请重新上传该文件"); return; }
+    if (action === "overwrite" && !d?.paper_id) {
+      setUploadErr("库内重复论文信息缺失，请选「并存入库」或重新上传");
+      return;
+    }
     const fd = new FormData();
-    if (action === "overwrite") fd.append("overwrite_id", d?.paper_id || "");
+    if (action === "overwrite") fd.append("overwrite_id", d.paper_id);
     else fd.append("force", "true");
+    setDupBusy(jobId);
     try {
-      const r = await fetch(`${apiBase()}/api/papers/jobs/${jobId}/commit`,
-        { method: "POST", body: fd });
+      const r = await apiFetch(`/api/papers/jobs/${jobId}/commit`,
+        { method: "POST", body: fd }, UPLOAD_TIMEOUT_MS);
       if (!r.ok) {
         const j = await r.json().catch(() => ({}));
         throw new Error(j.detail || `入库失败（HTTP ${r.status}）`);
       }
       setDup(null); setDiff(null);
       setJobs(js => js.filter(j => j.job_id !== jobId));
+      setUploadErr(null);
       setUploadNotice({ kind: "ok", text: action === "overwrite"
         ? "✓ 已用新文件覆盖库内旧记录" : "✓ 已并存入库，可在版本比对中对比" });
       await refresh(true);
     } catch (e) {
-      setUploadErr(e instanceof Error ? e.message : String(e));
-    }
+      const msg = e instanceof Error ? e.message : String(e);
+      setUploadErr(msg);
+      setUploadNotice({ kind: "err", text: `✗ 重复确认失败：${msg}` });
+    } finally { setDupBusy(null); }
+  }
+
+  function decideDuplicate(action: "overwrite" | "keep" | "skip") {
+    void commitDuplicate(dup?.jobId || "", action, dup?.duplicate);
   }
 
   // 任务终态也要给出可见提示：用户可能早就离开上传区，成功/失败都要能看见
@@ -629,7 +666,7 @@ export default function LibraryPage() {
         setUploadNotice({ kind: "ok", text: `✓ ${j.filename || "论文"} 解析完成，已加入文库` });
       } else if (j.status === "failed") {
         setUploadNotice({ kind: "err",
-          text: `✗ ${j.filename || "论文"} 上传失败：${j.error || j.error_code || "未知错误"}` });
+          text: `✗ ${j.filename || "论文"} 解析失败：${j.message || j.error_code || "未知错误"}` });
       }
     }
   }, [jobs]);
@@ -721,6 +758,40 @@ export default function LibraryPage() {
                             查看失败日志 →
                           </a>
                         )}
+                      </div>
+                    )}
+                    {/* 异步上传解析完成后才判重，重复任务会落到这里；
+                        必须在任务条里直接给出「覆盖 / 并存 / 不入库」，否则论文永远卡在待确认。 */}
+                    {j.status === "duplicate" && (
+                      <div style={{ marginTop: 8, paddingTop: 8,
+                        borderTop: "1px dashed var(--line)" }}>
+                        {j.duplicate?.title && (
+                          <div style={{ fontSize: 12, color: "var(--ink-2)", marginBottom: 6 }}>
+                            库内已有：{j.duplicate.title}
+                            {j.duplicate.similarity != null
+                              && `（相似度 ${(j.duplicate.similarity * 100).toFixed(1)}%）`}
+                          </div>
+                        )}
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                          <button className="btn primary" type="button"
+                            style={{ padding: "2px 10px", fontSize: 12 }}
+                            disabled={dupBusy === j.job_id}
+                            onClick={() => void commitDuplicate(j.job_id, "overwrite", j.duplicate)}>
+                            覆盖旧记录
+                          </button>
+                          <button className="btn accent" type="button"
+                            style={{ padding: "2px 10px", fontSize: 12 }}
+                            disabled={dupBusy === j.job_id}
+                            onClick={() => void commitDuplicate(j.job_id, "keep", j.duplicate)}>
+                            并存入库
+                          </button>
+                          <button className="btn ghost" type="button"
+                            style={{ padding: "2px 10px", fontSize: 12 }}
+                            disabled={dupBusy === j.job_id}
+                            onClick={() => void commitDuplicate(j.job_id, "skip", j.duplicate)}>
+                            不入库
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
