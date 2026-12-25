@@ -98,6 +98,23 @@ async function upload(page, files) {
   }
   await page.screenshot({ path: path.join(OUT, "10-upload-unique.png") });
 
+  // ---- 1b. 覆盖旧记录（删旧留新）：用刚上传的临时论文自测，不碰演示库 ----
+  if (uniqueJob.status === "done") {
+    await upload(page, UNIQUE_PDF);
+    const ovJob = await waitJob(page, uniqueName, ["duplicate", "failed"], 120000);
+    const ovBtn = page.locator('button[type="button"]', { hasText: "覆盖旧记录" }).first();
+    await ovBtn.waitFor({ timeout: 20000 });
+    const beforeOv = await paperCount(page);
+    await ovBtn.click();
+    await page.waitForTimeout(2500);
+    const afterOv = await paperCount(page);
+    report.steps.overwriteDecision = {
+      status: ovJob.status, before: beforeOv, after: afterOv,
+      targetMatched: ovJob.duplicate?.paper_id === uniqueJob.result?.paper_id,
+    };
+    await page.screenshot({ path: path.join(OUT, "10b-upload-overwrite.png") });
+  }
+
   // ---- 2. 重复论文：任务条必须出现确认按钮，并可并存入库 ----
   const dupName = path.basename(DUP_PDF);
   await upload(page, DUP_PDF);
@@ -107,6 +124,7 @@ async function upload(page, files) {
   const keepBtn = page.locator('button[type="button"]', { hasText: "并存入库" }).first();
   await keepBtn.waitFor({ timeout: 20000 }); // 终态任务靠轮询同步，最多 10s
   report.steps.duplicateButtons = await page.locator("button", { hasText: /覆盖旧记录|并存入库|不入库/ }).count();
+  await page.screenshot({ path: path.join(OUT, "11-duplicate-buttons.png") });
   await keepBtn.click();
   await page.waitForTimeout(2500);
   const afterKeep = await paperCount(page);
@@ -166,7 +184,10 @@ async function upload(page, files) {
     && report.steps.uniqueUpload.crashed === 0
     && report.steps.duplicateButtons >= 3
     && report.steps.batch.crashed === 0
-    && report.steps.finalCount === baseline;
+    && report.steps.finalCount === baseline
+    && (!report.steps.overwriteDecision
+      || (report.steps.overwriteDecision.after === report.steps.overwriteDecision.before
+        && report.steps.overwriteDecision.targetMatched));
 
   console.log(JSON.stringify(report, null, 2));
   await browser.close();

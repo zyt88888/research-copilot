@@ -656,6 +656,11 @@ export default function LibraryPage() {
     void commitDuplicate(dup?.jobId || "", action, dup?.duplicate);
   }
 
+  // 出现待确认的重复任务时自动展开「处理中」条，确保三个选择按钮始终可见
+  useEffect(() => {
+    if (jobsMin && jobs.some(j => j.status === "duplicate")) setJobsMin(false);
+  }, [jobs, jobsMin]);
+
   // 任务终态也要给出可见提示：用户可能早就离开上传区，成功/失败都要能看见
   useEffect(() => {
     for (const j of jobs) {
@@ -777,20 +782,23 @@ export default function LibraryPage() {
                             style={{ padding: "2px 10px", fontSize: 12 }}
                             disabled={dupBusy === j.job_id}
                             onClick={() => void commitDuplicate(j.job_id, "overwrite", j.duplicate)}>
-                            覆盖旧记录
+                            覆盖旧记录（删旧留新）
                           </button>
                           <button className="btn accent" type="button"
                             style={{ padding: "2px 10px", fontSize: 12 }}
                             disabled={dupBusy === j.job_id}
                             onClick={() => void commitDuplicate(j.job_id, "keep", j.duplicate)}>
-                            并存入库
+                            并存入库（两份都留）
                           </button>
                           <button className="btn ghost" type="button"
                             style={{ padding: "2px 10px", fontSize: 12 }}
                             disabled={dupBusy === j.job_id}
                             onClick={() => void commitDuplicate(j.job_id, "skip", j.duplicate)}>
-                            不入库
+                            不入库（留旧弃新）
                           </button>
+                        </div>
+                        <div style={{ fontSize: 11.5, color: "var(--ink-3)", marginTop: 6 }}>
+                          覆盖＝删掉库内旧版、留下本次新文件；并存＝新旧两份都保留；不入库＝保留库内旧版、丢弃本次上传。
                         </div>
                       </div>
                     )}
@@ -1217,13 +1225,13 @@ function DuplicateNotice({ dup, diff, onDecide }: {
       )}
       <div style={{ marginTop: 12, display: "flex", flexWrap: "wrap", gap: 8 }}>
         <button className="btn primary" type="button" onClick={() => onDecide("overwrite")}>
-          覆盖旧记录
+          覆盖旧记录（删旧留新）
         </button>
         <button className="btn accent" type="button" onClick={() => onDecide("keep")}>
-          并存入库
+          并存入库（两份都留）
         </button>
         <button className="btn ghost" type="button" onClick={() => onDecide("skip")}>
-          不入库
+          不入库（留旧弃新）
         </button>
       </div>
       <div style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 8 }}>
