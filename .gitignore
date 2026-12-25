@@ -85,3 +85,4 @@ data/sla/
 data/demo/
 data/reports/sui_*.log
 data/reports/smtp_*
+verify/
